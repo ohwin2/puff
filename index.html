@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<!--
+  빵빵 PUFF — 데일리 케쥬얼 프로토타입
+  날짜: 2026-12-07
+  v0.1 — 첫 버전: 누르고 있으면 풍선이 부풀고 떼면 점수 확정. 터지기 직전(흔들림·금 신호)에 뗄수록 배율 상승. 시간이 갈수록 빨리 부풀고 빨리 날아감
+  v0.2 — 가속 풍선 추가(75초~, 20%→30%→40%): 클수록 빨리 부풂(속도 0.6배→1.6배), 줄무늬 표시, 판마다 첫 등장 때 안내
+  v0.2.1 — BUG-004 수정: 작고 빠른 풍선이 누르자마자(최소 0.2초) 터지고, 나오자마자 금이 가 있던 문제.
+           풍선마다 '부푸는 속도'가 아니라 '터지기까지 걸리는 시간'을 단계별 범위에서 뽑도록 바꿈. 누른 뒤 금이 가기까지 최소 0.3초 보장
+  v0.3 — 패턴 4종 추가: 무덤덤 풍선(흔들림 없음, PERFECT ×1.25), 헬륨 풍선(빨리 날아감), 릴레이(작은 풍선 3연속), 쌍둥이(2개 동시, 한 번에 확정).
+         난이도 상향: 하트 회복 PERFECT 8번→12번마다, 금 신호 시간 단계별 약 10% 단축
+  v0.4 — 하트 제거: 풍선이 한 번이라도 터지거나 날아가면 즉시 게임오버 (하트 회복 규칙도 삭제)
+-->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>[데일리 케쥬얼] 빵빵 PUFF (2026-12-07)</title>
+<style>
+  html,body { margin:0; height:100%; background:#101a2b; overflow:hidden;
+    touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; overscroll-behavior:none; }
+  canvas { display:block; position:fixed; inset:0; width:100vw; height:100vh; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+// ================= CONFIG (모든 튜닝 값) =================
+const CONFIG = {
+  W: 360, H: 640,
+  STEP: 1 / 60,
+  MAX_STEPS_PER_FRAME: 5,
+  START_R: 18,                 // 풍선 시작 반지름(px)
+  LIMIT_MAX: 135,              // 터지는 반지름 최대값 (최소값은 단계별 limitMin, 풍선마다 무작위, 보이지 않음)
+  RISE_FROM: 560, RISE_TO: 70, // 풍선이 올라가는 y 범위 (꼭대기에 닿으면 날아감)
+  NEXT_DELAY: 0.35,            // 다음 풍선(패턴)까지 대기
+  POINT_PER_PX: 1,             // 점수 = 반지름(px) × 등급 계수 × 배율
+  GRADE: {                     // 등급: 터지기까지 남은 시간 기준
+    PERFECT: { factor: 3, mult: 1.15, color: '#ffd84a' }, // 금이 간 뒤 (마지막 crackWin초)
+    GREAT:   { factor: 2, mult: 1.05, color: '#7cf0c0' }, // 흔들리는 동안 (마지막 crackWin×2.2초)
+    SAFE:    { factor: 1, mult: 1.00, color: '#cfe0ff' },
+    TIMID:   { factor: 0.5, mult: 0, color: '#8899b0' },  // 너무 일찍 뗌 → 배율 1로
+  },
+  TIMID_RATIO: 0.45,           // 흔들리기 전, 터질 때까지 걸리는 시간의 45%도 안 채우고 떼면 '소심'
+  WOBBLE_K: 2.2,               // 흔들림 시작 = crackWin × 2.2초 전
+  GOLD_MULT_POW: 2,            // 금 풍선: 배율 상승 효과 제곱
+  MULT_CAP: 1e9,
+  // 난이도 단계. burst: 계속 누를 때 터지기까지 걸리는 시간(초) 범위. 아래 확률은 풍선/패턴마다 따로 굴림
+  //   gold·fast: 풍선 종류 / accel·stoic·helium: 풍선 속성 / relay·twin: 패턴
+  STAGES: [
+    { t: 0,   burst: [1.10, 2.20], life: 4.0, crackWin: 0.45, gold: 0.00, fast: 0.00, accel: 0.00, stoic: 0.00, helium: 0.00, relay: 0.00, twin: 0.00, limitMin: 85 },
+    { t: 20,  burst: [0.90, 1.90], life: 3.5, crackWin: 0.40, gold: 0.08, fast: 0.00, accel: 0.00, stoic: 0.15, helium: 0.00, relay: 0.12, twin: 0.00, limitMin: 70 },
+    { t: 45,  burst: [0.75, 1.60], life: 3.0, crackWin: 0.34, gold: 0.10, fast: 0.12, accel: 0.10, stoic: 0.20, helium: 0.12, relay: 0.12, twin: 0.10, limitMin: 60 },
+    { t: 75,  burst: [0.65, 1.40], life: 2.6, crackWin: 0.30, gold: 0.12, fast: 0.18, accel: 0.20, stoic: 0.20, helium: 0.15, relay: 0.12, twin: 0.15, limitMin: 60 },
+    { t: 110, burst: [0.60, 1.25], life: 2.3, crackWin: 0.27, gold: 0.12, fast: 0.24, accel: 0.30, stoic: 0.25, helium: 0.18, relay: 0.12, twin: 0.18, limitMin: 60 },
+    { t: 150, burst: [0.56, 1.10], life: 2.0, crackWin: 0.25, gold: 0.14, fast: 0.30, accel: 0.40, stoic: 0.25, helium: 0.20, relay: 0.12, twin: 0.20, limitMin: 60 },
+  ],
+  LATE_BURST_CUT_PER_10S: 0.02, BURST_MAX_MIN: 0.80, // 150초 이후 10초마다 최대 시간 -0.02초 (0.8초까지)
+  CRACK_MIN: 0.22,             // 금 신호 최소 시간(사람 반응 시간 근처에서 멈춤)
+  FAST_RANGE: 0.35,            // 빠른 풍선은 터지는 시간 범위의 아래쪽 35%에서만 뽑음
+  CRACK_DELAY_MIN: 0.3,        // 누르기 시작해서 금이 갈 때까지 최소 0.3초 (터지는 시간 최소값 = crackWin + 0.3)
+  ACCEL_FROM: 0.6, ACCEL_TO: 1.6, // 가속 풍선: 부푸는 속도가 시작 0.6배 → 터지기 직전 1.6배
+  STOIC_CRACK_BONUS: 0.05,     // 무덤덤 풍선: 흔들림이 없는 대신 금 신호 +0.05초
+  STOIC_PERFECT_MULT: 1.25,    // 무덤덤 풍선 PERFECT 배율
+  HELIUM_SLACK: 0.45,          // 헬륨 풍선: 수명 = 터지는 시간 + 0.45초 (머뭇거리면 날아감)
+  RELAY_COUNT: 3, RELAY_DELAY: 0.12, RELAY_LIMIT: [45, 80], RELAY_LIFE_MUL: 0.8, // 릴레이: 작은 풍선 3개 연속
+  TWIN_X: [95, 265], TWIN_LIMIT: [45, 80], // 쌍둥이: 좌우 2개 동시, 떼면 둘 다 확정
+  SHAKE_POP: 10, SHAKE_PERFECT: 3,
+  HITSTOP_PERFECT: 0.05,
+  RESTART_DELAY: 0.5,
+  BOT_REACT: 0.22,             // 봇 반응 시간(초)
+};
+
+// ================= 유틸 =================
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+function fmt(n) {
+  if (!isFinite(n)) return '∞';
+  const u = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc'];
+  let i = 0; while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i === 0 ? Math.floor(n).toString() : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)) + u[i];
+}
+const params = new URLSearchParams(location.search);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+
+// ================= 화면 =================
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let view = { s: 1, ox: 0, oy: 0, dpr: 1 };
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const w = window.innerWidth, h = window.innerHeight;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const s = Math.min(w / CONFIG.W, h / CONFIG.H);
+  view = { s, ox: (w - CONFIG.W * s) / 2, oy: (h - CONFIG.H * s) / 2, dpr };
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ================= 소리 =================
+let actx = null, hiss = null;
+function audioInit() {
+  if (actx) { if (actx.state === 'suspended') actx.resume().catch(() => {}); return; }
+  try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+}
+function tone(freq, dur, type = 'sine', vol = 0.15, slide = 0) {
+  if (!actx || !isFinite(freq)) return;
+  const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, vol) {
+  if (!actx) return;
+  const len = Math.floor(actx.sampleRate * dur), buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+  const src = actx.createBufferSource(), g = actx.createGain(); g.gain.value = vol;
+  src.buffer = buf; src.connect(g); g.connect(actx.destination); src.start();
+}
+// 부푸는 동안 음이 올라가는 바람 소리
+function hissStart() {
+  if (!actx || hiss) return;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'triangle'; o.frequency.value = 180; g.gain.value = 0.035;
+  o.connect(g); g.connect(actx.destination); o.start();
+  hiss = { o, g };
+}
+function hissSet(ratio) { if (hiss && actx) hiss.o.frequency.setTargetAtTime(180 + ratio * 520, actx.currentTime, 0.03); }
+function hissStop() { if (hiss) { try { hiss.o.stop(); } catch (e) {} hiss = null; } }
+const sfx = {
+  bank(grade, combo) { const base = grade === 'PERFECT' ? 660 : grade === 'GREAT' ? 520 : 400; tone(base * Math.pow(2, Math.min(combo, 12) / 12), 0.14, 'triangle', 0.15); tone(base * 2, 0.06, 'sine', 0.06); },
+  pop() { noise(0.25, 0.4); tone(90, 0.2, 'sawtooth', 0.12, 0.5); },
+  escape() { tone(500, 0.35, 'sine', 0.1, 2.0); },
+  crack() { tone(2200, 0.03, 'square', 0.05); },
+  over() { tone(300, 0.6, 'sawtooth', 0.15, 0.3); },
+};
+function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
+
+// ================= 상태 =================
+let G = null, screen = 'title', overTimer = 0;
+let hiScore = Number(store.get('puff_hi')) || 0;
+const input = { down: false, needRelease: false };   // needRelease: 새 풍선(또는 터진 뒤)은 다시 눌러야 부풂
+const debug = { on: params.get('debug') === '1', invincible: false, speedIdx: 1, paused: false, stepOnce: false, bot: false, hitbox: true };
+const SPEEDS = [0.25, 1, 2, 4];
+let fixedSeed = params.has('seed') ? (Number(params.get('seed')) >>> 0) : null;
+
+const HINTS = {
+  accel: ['줄무늬 = 갈수록 빨라짐!', '#ffb36b'],
+  stoic: ['회색 = 흔들리지 않음! 금만 보자', '#c8ccd6'],
+  helium: ['헬륨 = 빨리 날아감! 바로 눌러', '#9fe8ff'],
+  relay: ['릴레이! 작은 풍선 3연속', '#ffd84a'],
+  twin: ['쌍둥이! 떼면 둘 다 확정', '#ff9fd0'],
+};
+
+function newGame() {
+  const seed = fixedSeed !== null ? fixedSeed : (Math.random() * 2 ** 31) >>> 0;
+  hissStop();
+  G = {
+    seed, rng: mulberry32(seed), t: 0, stage: 0, seen: {},
+    score: 0, mult: 1, combo: 0, bestCombo: 0, perfects: 0,
+    balloons: [], queue: [], queueT: 0, nextT: 0.4, count: 0,
+    particles: [], popups: [], shards: [],
+    shake: 0, hitstop: 0, scorePop: 0, flash: 0,
+    deathCause: '', grades: { PERFECT: 0, GREAT: 0, SAFE: 0, TIMID: 0, POP: 0, ESCAPE: 0 },
+  };
+  input.needRelease = input.down;
+}
+function stageParams() {
+  const st = CONFIG.STAGES[G.stage];
+  let burstMax = st.burst[1], crackWin = st.crackWin;
+  const last = CONFIG.STAGES[CONFIG.STAGES.length - 1];
+  if (G.stage === CONFIG.STAGES.length - 1) {
+    const extra = Math.floor(Math.max(0, G.t - last.t) / 10);
+    burstMax = Math.max(CONFIG.BURST_MAX_MIN, burstMax - extra * CONFIG.LATE_BURST_CUT_PER_10S);
+    crackWin = Math.max(CONFIG.CRACK_MIN, crackWin - extra * 0.005);
+  }
+  const burstMin = Math.max(st.burst[0], crackWin + CONFIG.CRACK_DELAY_MIN);
+  return { ...st, burstMin, burstMax: Math.max(burstMin + 0.1, burstMax), crackWin };
+}
+function hint(key) {   // 처음 보는 패턴 안내. 같은 순간 여러 개면 아래로 줄을 바꿔 겹치지 않게
+  if (G.seen[key]) return;
+  G.seen[key] = true; const h = HINTS[key];
+  const n = G.popups.filter(p => p.hint && p.life > 0.5).length;
+  popup(180, 130 + n * 24, h[0], h[1], 17); G.popups[G.popups.length - 1].hint = true;
+}
+
+// 패턴 고르기: 쌍둥이 / 릴레이 / 단일 풍선
+function choosePattern() {
+  const st = stageParams(), r = G.rng();
+  if (r < st.twin) return 'twin';
+  if (r < st.twin + st.relay) return 'relay';
+  return 'single';
+}
+function spawnPattern(force) {
+  const p = force || choosePattern();
+  if (p === 'twin') {
+    hint('twin');
+    for (const x of CONFIG.TWIN_X) G.balloons.push(makeBalloon({ x, limitRange: CONFIG.TWIN_LIMIT, noHelium: true }));
+  } else if (p === 'relay') {
+    hint('relay');
+    for (let i = 0; i < CONFIG.RELAY_COUNT; i++) G.queue.push({ limitRange: CONFIG.RELAY_LIMIT, lifeMul: CONFIG.RELAY_LIFE_MUL, noHelium: true });
+    G.balloons.push(makeBalloon(G.queue.shift()));
+  } else G.balloons.push(makeBalloon({}));
+  input.needRelease = input.down;
+}
+function makeBalloon(o) {
+  const st = stageParams();
+  const r = G.rng();
+  const kind = o.kind || (r < st.gold ? 'gold' : r < st.gold + st.fast ? 'fast' : 'normal');
+  const lr = o.limitRange || [st.limitMin, CONFIG.LIMIT_MAX];
+  const limit = lerp(lr[0], lr[1], G.rng());
+  const hue = [200, 330, 160, 260, 20][Math.floor(G.rng() * 5)];
+  const accel = o.accel !== undefined ? o.accel : G.rng() < st.accel;
+  const stoic = o.stoic !== undefined ? o.stoic : G.rng() < st.stoic;
+  const helium = o.noHelium ? false : o.helium !== undefined ? o.helium : G.rng() < st.helium;
+  const b = {
+    kind, accel, stoic, helium, limit, grow: 1, r: CONFIG.START_R, age: 0,
+    life: st.life * (o.lifeMul || 1), crackWin: st.crackWin + (stoic ? CONFIG.STOIC_CRACK_BONUS : 0),
+    y: CONFIG.RISE_FROM, x: o.x || 180, hue, cracked: false, wob: 0,
+    burstTime: 0, held: 0, dead: false,
+  };
+  assignBurst(b);
+  if (helium) b.life = Math.min(b.life, b.burstTime + CONFIG.HELIUM_SLACK);
+  if (accel) hint('accel');
+  if (stoic) hint('stoic');
+  if (helium) hint('helium');
+  G.count++;
+  return b;
+}
+// 터지기까지 걸리는 시간을 먼저 뽑고, 그 시간에 맞게 부푸는 속도를 정함 (빠른 풍선은 범위 아래쪽)
+function assignBurst(b) {
+  const st = stageParams();
+  const lo = Math.max(st.burstMin, b.crackWin + CONFIG.CRACK_DELAY_MIN);
+  const hi = Math.max(lo + 0.1, st.burstMax);
+  const hiFrac = b.kind === 'fast' ? CONFIG.FAST_RANGE : 1;
+  const T = lerp(lo, lerp(lo, hi, hiFrac), G.rng());
+  b.grow = 1; b.grow = remainToBurst(b) / T;   // remainToBurst는 grow에 반비례 (일반·가속 모두)
+  b.burstTime = remainToBurst(b);
+}
+// 지금 반지름에서의 부푸는 속도(px/s). 가속 풍선은 진행도에 따라 선형으로 빨라짐
+function growRate(b) {
+  if (!b.accel) return b.grow;
+  const p = clamp((b.r - CONFIG.START_R) / (b.limit - CONFIG.START_R), 0, 1);
+  return b.grow * lerp(CONFIG.ACCEL_FROM, CONFIG.ACCEL_TO, p);
+}
+// 계속 누르면 터질 때까지 남은 시간. 가속 풍선은 dx/dt = g(a + kx)를 적분: (1/gk)·ln(b / (a + kx))
+function remainToBurst(b) {
+  if (!b.accel) return (b.limit - b.r) / b.grow;
+  const D = b.limit - CONFIG.START_R, a = CONFIG.ACCEL_FROM, bb = CONFIG.ACCEL_TO, k = (bb - a) / D;
+  const x = clamp(b.r - CONFIG.START_R, 0, D);
+  return Math.max(0, Math.log(bb / (a + k * x)) / (b.grow * k));
+}
+
+function addParticles(x, y, color, n, spd) {
+  for (let i = 0; i < n; i++) {
+    const a = G.rng() * Math.PI * 2, v = spd * (0.3 + G.rng() * 0.7);
+    G.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + G.rng() * 0.4, max: 0.9, color, r: 2 + G.rng() * 3 });
+  }
+}
+function popup(x, y, text, color, size = 18) { G.popups.push({ x, y, text, color, life: 1, size }); }
+
+function bank(b) {
+  const rem = remainToBurst(b);
+  let grade;
+  if (rem <= b.crackWin) grade = 'PERFECT';
+  else if (rem <= b.crackWin * CONFIG.WOBBLE_K) grade = 'GREAT';
+  else if (b.held < b.burstTime * CONFIG.TIMID_RATIO) grade = 'TIMID';   // 흔들림 전 + 너무 일찍
+  else grade = 'SAFE';
+  const gd = CONFIG.GRADE[grade];
+  G.grades[grade]++;
+  if (grade === 'TIMID') { G.mult = 1; G.combo = 0; }
+  else {
+    let gm = gd.mult;
+    if (grade === 'PERFECT' && b.stoic) gm = CONFIG.STOIC_PERFECT_MULT;
+    const m = b.kind === 'gold' ? Math.pow(gm, CONFIG.GOLD_MULT_POW) : gm;
+    G.mult = Math.min(CONFIG.MULT_CAP, G.mult * m);
+    if (grade === 'PERFECT' || grade === 'GREAT') { G.combo++; G.bestCombo = Math.max(G.bestCombo, G.combo); }
+  }
+  const gain = Math.round(b.r * CONFIG.POINT_PER_PX * gd.factor * G.mult);
+  G.score += gain; G.scorePop = 1;
+  const col = `hsl(${b.hue},85%,65%)`;
+  addParticles(b.x, b.y, col, grade === 'PERFECT' ? 30 : 12, grade === 'PERFECT' ? 260 : 140);
+  popup(b.x, b.y - b.r - 10, grade === 'TIMID' ? '소심…' : grade, gd.color, grade === 'PERFECT' ? 26 : 20);
+  popup(b.x, b.y - b.r + 14, '+' + fmt(gain), '#fff', 15);
+  if (grade === 'PERFECT') {
+    G.perfects++; G.hitstop = CONFIG.HITSTOP_PERFECT; G.shake = CONFIG.SHAKE_PERFECT; G.flash = 0.15;
+  }
+  sfx.bank(grade, G.combo); vibrate(grade === 'PERFECT' ? 25 : 10);
+  b.dead = true;
+}
+function bankAll() {
+  hissStop();
+  for (const b of G.balloons) if (!b.dead && b.held > 0) bank(b);
+  afterRemove();
+}
+function afterRemove() {
+  G.balloons = G.balloons.filter(b => !b.dead);
+  if (G.balloons.length === 0) { if (G.queue.length) G.queueT = CONFIG.RELAY_DELAY; else G.nextT = CONFIG.NEXT_DELAY; }
+}
+// 실패(터짐·날아감) = 즉시 게임오버. 디버그 무적일 때만 배율을 1로 돌리고 계속
+function fail(cause) {
+  G.mult = 1; G.combo = 0;
+  if (debug.invincible) return;
+  G.deathCause = cause; gameOver();
+}
+function kindName(b) { return [b.kind === 'gold' ? '금' : b.kind === 'fast' ? '빠른' : '', b.accel ? '가속' : '', b.stoic ? '무덤덤' : '', b.helium ? '헬륨' : ''].filter(Boolean).join('·') || '보통'; }
+function popBalloon(b) {
+  hissStop();
+  G.grades.POP++;
+  const col = `hsl(${b.hue},85%,62%)`;
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2 + G.rng() * 0.3, v = 200 + G.rng() * 200;
+    G.shards.push({ x: b.x + Math.cos(a) * b.r, y: b.y + Math.sin(a) * b.r, vx: Math.cos(a) * v, vy: Math.sin(a) * v, rot: a, vr: (G.rng() - 0.5) * 20, life: 0.8, color: col, w: 10 + G.rng() * 12 });
+  }
+  addParticles(b.x, b.y, '#fff', 20, 300);
+  popup(b.x, b.y, '펑!', '#ff7b7b', 30);
+  G.shake = CONFIG.SHAKE_POP; sfx.pop(); vibrate(120);
+  b.dead = true;
+  input.needRelease = input.down;      // 남은 풍선(쌍둥이)은 다시 눌러야 부풂
+  fail(`과하게 부풂 (${kindName(b)} 풍선, 반지름 ${Math.round(b.limit)})`);
+}
+function escapeBalloon(b) {
+  G.grades.ESCAPE++;
+  popup(b.x, 110, '놓쳤다', '#9fb3d1', 22); sfx.escape();
+  b.dead = true;
+  fail(`풍선이 날아감 (${kindName(b)} 풍선)`);
+}
+function gameOver() {
+  screen = 'over'; overTimer = 0; hissStop();
+  sfx.over(); vibrate(150);
+  G.newHi = G.score > hiScore;
+  if (G.newHi) { hiScore = G.score; store.set('puff_hi', String(hiScore)); }
+  const g = G.grades;
+  console.log(`[PUFF] 판 종료 | 생존 ${G.t.toFixed(1)}초 | 점수 ${G.score} | 최고 콤보 ${G.bestCombo} | P/G/S/소심 ${g.PERFECT}/${g.GREAT}/${g.SAFE}/${g.TIMID} | 터짐 ${g.POP} 놓침 ${g.ESCAPE} | 단계 ${G.stage} | 사인 ${G.deathCause} | 시드 ${G.seed}`);
+}
+
+// ================= 업데이트 =================
+function update(dt) {
+  if (screen === 'over') overTimer += dt;
+  if (screen !== 'play') { updateFx(dt); return; }
+  if (G.hitstop > 0) { G.hitstop -= dt; updateFx(dt * 0.2); return; }
+  G.t += dt;
+  let ns = 0; for (let i = 0; i < CONFIG.STAGES.length; i++) if (G.t >= CONFIG.STAGES[i].t) ns = i;
+  G.stage = ns;
+
+  if (G.balloons.length === 0) {
+    if (G.queue.length) { G.queueT -= dt; if (G.queueT <= 0) { G.balloons.push(makeBalloon(G.queue.shift())); input.needRelease = input.down; } }
+    else { G.nextT -= dt; if (G.nextT <= 0) spawnPattern(); }
+  }
+  const pumping = input.down && !input.needRelease && G.balloons.length > 0;
+  if (pumping) hissStart(); else hissStop();
+  let maxRatio = 0;
+  for (const b of G.balloons) {
+    b.age += dt;
+    b.y = lerp(CONFIG.RISE_FROM, CONFIG.RISE_TO, clamp(b.age / b.life, 0, 1));
+    if (pumping) { b.r = Math.min(b.limit, b.r + growRate(b) * dt); b.held += dt; }
+    maxRatio = Math.max(maxRatio, (b.r - CONFIG.START_R) / (CONFIG.LIMIT_MAX - CONFIG.START_R));
+    const rem = remainToBurst(b);
+    if (!b.cracked && rem <= b.crackWin) { b.cracked = true; sfx.crack(); }
+    b.wob = b.stoic ? 0 : clamp(1 - (rem - b.crackWin) / (b.crackWin * (CONFIG.WOBBLE_K - 1)), 0, 1); // 0~1: 흔들림 세기
+  }
+  if (pumping) hissSet(maxRatio);
+  for (const b of G.balloons) {
+    if (screen !== 'play') break;
+    if (b.dead) continue;
+    if (b.r >= b.limit - 1e-6) popBalloon(b);
+    else if (b.age >= b.life) escapeBalloon(b);
+  }
+  if (screen === 'play' && G.balloons.some(b => b.dead)) afterRemove();
+  updateFx(dt);
+}
+function updateFx(dt) {
+  if (!G) return;
+  for (const p of G.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 400 * dt; p.vx *= 0.98; }
+  G.particles = G.particles.filter(p => p.life > 0);
+  for (const s of G.shards) { s.life -= dt; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 700 * dt; s.rot += s.vr * dt; }
+  G.shards = G.shards.filter(s => s.life > 0);
+  for (const p of G.popups) { p.life -= dt; p.y -= 35 * dt; }
+  G.popups = G.popups.filter(p => p.life > 0);
+  G.shake = Math.max(0, G.shake - dt * 40);
+  G.scorePop = Math.max(0, G.scorePop - dt * 4);
+  G.flash = Math.max(0, G.flash - dt);
+}
+
+// ================= 봇 (어느 풍선이든 금 신호를 보면 반응 시간 뒤 뗌) =================
+let botSawCrackAt = -1;
+function botThink() {
+  if (screen !== 'play') return;
+  const bs = G.balloons;
+  if (bs.length === 0) { input.down = false; input.needRelease = false; botSawCrackAt = -1; return; }
+  if (input.needRelease) { input.down = false; input.needRelease = false; return; }   // 터진 뒤 다시 누르기
+  if (bs.some(b => b.cracked)) {
+    if (botSawCrackAt < 0) botSawCrackAt = G.t;
+    if (G.t - botSawCrackAt >= CONFIG.BOT_REACT) { release(); botSawCrackAt = -1; return; }
+  }
+  if (bs.some(b => b.life - b.age < 0.15 && b.held > b.burstTime * CONFIG.TIMID_RATIO)) { release(); botSawCrackAt = -1; return; }
+  input.down = true;
+}
+
+// ================= 그리기 =================
+function draw(fps) {
+  const { s, ox, oy, dpr } = view;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0a1120'; ctx.fillRect(0, 0, cv.width, cv.height);
+  let sx = 0, sy = 0;
+  if (G && G.shake > 0) { sx = (Math.random() - 0.5) * G.shake; sy = (Math.random() - 0.5) * G.shake; }
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (ox + sx * s), dpr * (oy + sy * s));
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, CONFIG.W, CONFIG.H); ctx.clip();
+  const sky = ctx.createLinearGradient(0, 0, 0, CONFIG.H);
+  sky.addColorStop(0, '#162544'); sky.addColorStop(1, '#2b3f63');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+  if (!G) newGame();
+  drawWorld();
+  ctx.restore();
+  if (screen === 'title') drawTitle();
+  else if (screen === 'over') drawOver();
+  else drawHud();
+  if (debug.on) drawDebug(fps);
+}
+function drawWorld() {
+  // 꼭대기 선 (여기 닿으면 날아감)
+  ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.setLineDash([6, 6]); ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, CONFIG.RISE_TO); ctx.lineTo(360, CONFIG.RISE_TO); ctx.stroke(); ctx.setLineDash([]);
+  // 펌프
+  const pumping = input.down && !input.needRelease && screen === 'play' && G.balloons.length;
+  const py = pumping ? 6 : 0;
+  ctx.fillStyle = '#3d5580'; ctx.fillRect(150, 590, 60, 50);
+  ctx.fillStyle = '#5a78ad'; ctx.fillRect(140, 580 + py, 80, 14);
+  ctx.fillStyle = '#26385a'; ctx.fillRect(176, 560 + py, 8, 22);
+  if (G.balloons.length) {
+    // 남은 시간 막대 (가장 급한 풍선 기준)
+    const left = Math.min(...G.balloons.map(b => clamp(1 - b.age / b.life, 0, 1)));
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(40, 610, 280, 8);
+    ctx.fillStyle = left < 0.25 ? '#ff7b7b' : '#9fd0ff'; ctx.fillRect(40, 610, 280 * left, 8);
+    if (G.queue.length) { ctx.fillStyle = '#ffd84a'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(`릴레이 남은 ${G.queue.length}`, 180, 604); }
+    for (const b of G.balloons) drawBalloon(b);
+  }
+  for (const s of G.shards) {
+    ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.rot); ctx.globalAlpha = clamp(s.life / 0.8, 0, 1);
+    ctx.fillStyle = s.color; ctx.beginPath(); ctx.moveTo(-s.w / 2, 0); ctx.lineTo(s.w / 2, -3); ctx.lineTo(s.w / 3, 4); ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  for (const p of G.particles) { ctx.globalAlpha = clamp(p.life / p.max, 0, 1); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  for (const p of G.popups) { ctx.globalAlpha = clamp(p.life, 0, 1); ctx.fillStyle = p.color; ctx.font = `bold ${p.size}px sans-serif`; ctx.textAlign = 'center'; ctx.fillText(p.text, p.x, p.y); }
+  ctx.globalAlpha = 1;
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,240,180,${G.flash})`; ctx.fillRect(0, 0, 360, 640); }
+}
+function drawBalloon(b) {
+  const t = G.t;
+  const wob = b.wob * b.wob;
+  const jx = Math.sin(t * (30 + 40 * wob)) * wob * 3;
+  const sxk = 1 + Math.sin(t * 50) * wob * 0.04, syk = 1 - Math.sin(t * 50) * wob * 0.04;
+  const x = b.x + jx, y = b.y;
+  // 끈
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x, y + b.r); ctx.quadraticCurveTo(x + 8, y + b.r + 25, x, y + b.r + 45); ctx.stroke();
+  // 헬륨: 위로 솟는 속도선
+  if (b.helium) {
+    ctx.strokeStyle = 'rgba(159,232,255,0.6)'; ctx.lineWidth = 2;
+    for (let i = -1; i <= 1; i++) { const lx = x + i * b.r * 0.6, ly = y + b.r * 1.15 + ((t * 120 + i * 17) % 20); ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx, ly + 14); ctx.stroke(); }
+  }
+  ctx.save(); ctx.translate(x, y); ctx.scale(sxk, syk);
+  let fill = ctx.createRadialGradient(-b.r * 0.3, -b.r * 0.3, 2, 0, 0, b.r);
+  if (b.kind === 'gold') { fill.addColorStop(0, '#fff6c0'); fill.addColorStop(1, '#e0a400'); }
+  else if (b.stoic) { fill.addColorStop(0, '#e4e7ee'); fill.addColorStop(1, '#7d8596'); }
+  else if (b.helium) { fill.addColorStop(0, '#f4fdff'); fill.addColorStop(1, `hsl(${b.hue},60%,72%)`); }
+  else { fill.addColorStop(0, `hsl(${b.hue},90%,${80 + wob * 10}%)`); fill.addColorStop(1, `hsl(${b.hue},${80 - wob * 30}%,${50 + wob * 15}%)`); }
+  ctx.fillStyle = fill;
+  ctx.beginPath(); ctx.ellipse(0, 0, b.r, b.r * 1.08, 0, 0, Math.PI * 2); ctx.fill();
+  if (b.stoic) { ctx.strokeStyle = '#5b6375'; ctx.lineWidth = 4; ctx.stroke(); }
+  if (b.kind === 'fast') { ctx.strokeStyle = '#ff5a5f'; ctx.lineWidth = 3; ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]); }
+  if (b.accel) {   // 가속 풍선: 대각선 줄무늬
+    ctx.save(); ctx.beginPath(); ctx.ellipse(0, 0, b.r, b.r * 1.08, 0, 0, Math.PI * 2); ctx.clip();
+    ctx.strokeStyle = 'rgba(255,170,90,0.55)'; ctx.lineWidth = Math.max(4, b.r * 0.12);
+    const step = Math.max(12, b.r * 0.4);
+    for (let d = -b.r * 2.2; d <= b.r * 2.2; d += step) { ctx.beginPath(); ctx.moveTo(d - b.r, -b.r * 1.2); ctx.lineTo(d + b.r, b.r * 1.2); ctx.stroke(); }
+    ctx.restore();
+  }
+  // 매듭
+  ctx.fillStyle = b.kind === 'gold' ? '#c08a00' : b.stoic ? '#5b6375' : `hsl(${b.hue},70%,40%)`;
+  ctx.beginPath(); ctx.moveTo(-5, b.r * 1.08 + 6); ctx.lineTo(5, b.r * 1.08 + 6); ctx.lineTo(0, b.r * 1.08 - 2); ctx.fill();
+  // 하이라이트
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(-b.r * 0.38, -b.r * 0.42, b.r * 0.14, b.r * 0.24, -0.5, 0, 7); ctx.fill();
+  // 금(crack) 신호
+  if (b.cracked) {
+    ctx.strokeStyle = 'rgba(30,20,20,0.85)'; ctx.lineWidth = 2.2;
+    const r = b.r;
+    ctx.beginPath(); ctx.moveTo(r * 0.15, -r * 0.7); ctx.lineTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.12, -r * 0.1); ctx.lineTo(r * 0.38, r * 0.15);
+    ctx.moveTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.55, -r * 0.4); ctx.stroke();
+  }
+  ctx.restore();
+  // 얼굴: 흔들릴수록 긴장 (무덤덤 풍선은 늘 일자 입)
+  ctx.fillStyle = 'rgba(20,20,40,0.75)';
+  const e = Math.max(3, b.r * 0.07);
+  ctx.beginPath(); ctx.arc(x - b.r * 0.22, y - b.r * 0.05, e, 0, 7); ctx.arc(x + b.r * 0.22, y - b.r * 0.05, e, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(20,20,40,0.75)'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (b.stoic) { ctx.moveTo(x - b.r * 0.15, y + b.r * 0.22); ctx.lineTo(x + b.r * 0.15, y + b.r * 0.22); }
+  else if (b.wob > 0.5) { for (let i = -3; i <= 3; i++) ctx.lineTo(x + i * b.r * 0.06, y + b.r * 0.22 + (i % 2 ? 3 : -3)); }
+  else ctx.arc(x, y + b.r * 0.12, b.r * 0.15, 0.2, Math.PI - 0.2);
+  ctx.stroke();
+  if (debug.on && debug.hitbox) {
+    ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(b.x, b.y, b.limit, 0, 7); ctx.stroke();
+    ctx.fillStyle = '#0f0'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`한계 ${b.limit.toFixed(0)} 남은 ${remainToBurst(b).toFixed(2)}s`, b.x, b.y + b.r + 60);
+  }
+}
+function drawHud() {
+  ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `bold ${28 + G.scorePop * 8}px sans-serif`;
+  ctx.fillText(fmt(G.score), 180, 40);
+  ctx.font = 'bold 18px sans-serif'; ctx.fillStyle = G.mult >= 5 ? '#ffd84a' : '#cfe0ff';
+  ctx.fillText(`×${G.mult < 100 ? G.mult.toFixed(2) : fmt(G.mult)}${G.combo > 1 ? '  콤보 ' + G.combo : ''}`, 180, 64);
+  ctx.textAlign = 'right'; ctx.font = '12px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('BEST ' + fmt(hiScore), 348, 26);
+  if (G.t < 6) { ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.font = '14px sans-serif'; ctx.fillText('누르면 부풀고, 떼면 점수! 금이 가면 지금!', 180, 100); }
+}
+function panel(y, h) { ctx.fillStyle = 'rgba(8,14,28,0.84)'; ctx.fillRect(20, y, 320, h); }
+function drawTitle() {
+  panel(130, 320);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 46px sans-serif'; ctx.fillText('빵빵 PUFF', 180, 195);
+  ctx.font = '16px sans-serif'; ctx.fillStyle = '#cfe0ff';
+  ctx.fillText('누르고 있으면 풍선이 부푼다', 180, 238);
+  ctx.fillText('터지기 직전에 떼면 배율이 크게 오른다', 180, 262);
+  ctx.fillText('흔들리면 GREAT, 금이 가면 PERFECT · 터지면 끝', 180, 298);
+  ctx.fillText('PC: Space 길게 · 모바일: 화면 길게 누르기', 180, 334);
+  ctx.fillStyle = '#ffd84a'; ctx.font = 'bold 18px sans-serif';
+  ctx.fillText((performance.now() / 500 | 0) % 2 ? '탭 또는 Space로 시작' : '', 180, 395);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.font = '13px sans-serif'; ctx.fillText('BEST ' + fmt(hiScore), 180, 425);
+}
+function drawOver() {
+  panel(140, 300);
+  const g = G.grades;
+  ctx.textAlign = 'center'; ctx.fillStyle = '#ff7b7b'; ctx.font = 'bold 34px sans-serif'; ctx.fillText('GAME OVER', 180, 190);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 30px sans-serif'; ctx.fillText(fmt(G.score), 180, 235);
+  ctx.font = '15px sans-serif'; ctx.fillStyle = G.newHi ? '#ffd84a' : 'rgba(255,255,255,0.6)';
+  ctx.fillText(G.newHi ? '새 최고 기록!' : 'BEST ' + fmt(hiScore), 180, 262);
+  ctx.fillStyle = '#cfe0ff';
+  ctx.fillText(`생존 ${G.t.toFixed(1)}초 · 최고 콤보 ${G.bestCombo}`, 180, 295);
+  ctx.fillText(`PERFECT ${g.PERFECT} · GREAT ${g.GREAT} · SAFE ${g.SAFE}`, 180, 318);
+  ctx.font = '13px sans-serif';
+  ctx.fillText('마지막: ' + G.deathCause, 180, 341);
+  if (overTimer > CONFIG.RESTART_DELAY) { ctx.fillStyle = '#ffd84a'; ctx.font = 'bold 18px sans-serif'; ctx.fillText('탭 또는 Space로 다시', 180, 400); }
+}
+function drawDebug(fps) {
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, view.dpr * (view.oy + 76 * view.s));
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(4, 4, 250, 142);
+  ctx.fillStyle = '#7dff9b'; ctx.font = '11px monospace'; ctx.textAlign = 'left';
+  const st = G ? stageParams() : null;
+  const objs = G ? G.balloons.length + G.particles.length + G.shards.length + G.popups.length : 0;
+  const lines = [
+    `FPS ${fps.toFixed(0)}  obj ${objs} (풍선 ${G ? G.balloons.length : 0}, 대기 ${G ? G.queue.length : 0})`,
+    `단계 ${G ? G.stage : '-'}  t ${G ? G.t.toFixed(1) : 0}s  터짐 ${st ? st.burstMin.toFixed(2) + '~' + st.burstMax.toFixed(2) : '-'}s`,
+    `금 신호 ${st ? st.crackWin.toFixed(2) : '-'}s  수명 ${st ? st.life : '-'}s`,
+    `시드 ${G ? G.seed : '-'}${fixedSeed !== null ? ' (고정)' : ''}`,
+    `[I]무적 ${debug.invincible ? 'ON' : 'off'} [B]봇 ${debug.bot ? 'ON' : 'off'} [H]박스`,
+    `[1-4]속도 x${SPEEDS[debug.speedIdx]} [P]정지 ${debug.paused ? 'ON' : 'off'} [N]1프레임`,
+    `[ ]단계 [G]금 [V]빠른 [A]가속 [S]무덤덤 [E]헬륨`,
+    `[R]릴레이 [T]쌍둥이 [F]시드 고정`,
+    `[D] 디버그 끄기`,
+  ];
+  lines.forEach((l, i) => ctx.fillText(l, 10, 20 + i * 14));
+}
+
+// ================= 입력 =================
+function startOrRestart() {
+  audioInit();
+  if (screen === 'title' || (screen === 'over' && overTimer > CONFIG.RESTART_DELAY)) { newGame(); screen = 'play'; input.needRelease = true; return true; }
+  return false;
+}
+function press() {
+  audioInit();
+  if (screen !== 'play') { startOrRestart(); input.down = true; return; }
+  input.down = true;
+}
+function release() {
+  const wasPumping = input.down && !input.needRelease;
+  input.down = false; input.needRelease = false;
+  if (screen === 'play' && wasPumping && G.balloons.some(b => b.held > 0)) bankAll();
+}
+window.addEventListener('keydown', e => {
+  const k = e.key;
+  if ([' ', 'ArrowUp', 'ArrowDown', 'Enter'].includes(k)) e.preventDefault();
+  if (e.repeat) return;
+  if (k === 'd' || k === 'D') { debug.on = !debug.on; return; }
+  if (debug.on && handleDebugKey(k)) return;
+  if (k === ' ' || k === 'ArrowUp' || k === 'Enter') press();
+});
+window.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'Enter') { e.preventDefault(); release(); } });
+function debugSpawn(fn) { hissStop(); G.balloons = []; G.queue = []; fn(); input.needRelease = input.down; }
+function handleDebugKey(k) {
+  const lk = k.toLowerCase();
+  if (lk === 'i') { debug.invincible = !debug.invincible; return true; }
+  if (lk === 'b') { debug.bot = !debug.bot; if (!debug.bot) { input.down = false; input.needRelease = false; hissStop(); } return true; }
+  if (lk === 'h') { debug.hitbox = !debug.hitbox; return true; }
+  if (k >= '1' && k <= '4') { debug.speedIdx = Number(k) - 1; return true; }
+  if (lk === 'p') { debug.paused = !debug.paused; return true; }
+  if (lk === 'n') { debug.stepOnce = true; return true; }
+  if ((k === ']' || k === '[') && screen === 'play') { const n = clamp(G.stage + (k === ']' ? 1 : -1), 0, CONFIG.STAGES.length - 1); G.t = CONFIG.STAGES[n].t; G.stage = n; return true; }
+  if (screen === 'play') {
+    const single = { g: { kind: 'gold' }, v: { kind: 'fast' }, a: { accel: true }, s: { stoic: true }, e: { helium: true } }[lk];
+    if (single) { debugSpawn(() => G.balloons.push(makeBalloon(single))); return true; }
+    if (lk === 'r') { debugSpawn(() => spawnPattern('relay')); return true; }
+    if (lk === 't') { debugSpawn(() => spawnPattern('twin')); return true; }
+  }
+  if (lk === 'f' && G) { fixedSeed = fixedSeed === null ? G.seed : null; return true; }
+  return false;
+}
+cv.addEventListener('pointerdown', e => { e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (_) {} press(); }, { passive: false });
+cv.addEventListener('pointerup', e => { e.preventDefault(); release(); });
+cv.addEventListener('pointercancel', () => release());
+window.addEventListener('blur', () => release());   // 창을 벗어나면 누름 해제 (계속 부풀어 터지는 것 방지)
+['touchstart', 'touchmove', 'touchend', 'gesturestart', 'dblclick'].forEach(ev => document.addEventListener(ev, e => e.preventDefault(), { passive: false }));
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+// ================= 루프 =================
+let last = performance.now(), acc = 0, fps = 60, fpsAcc = 0, fpsN = 0;
+document.addEventListener('visibilitychange', () => { last = performance.now(); acc = 0; if (document.hidden) { release(); hissStop(); } });
+function frame(now) {
+  let dt = (now - last) / 1000; last = now;
+  if (dt > 0.25) dt = 0.25;
+  fpsAcc += dt; fpsN++; if (fpsAcc >= 0.5) { fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; }
+  const mul = debug.on ? SPEEDS[debug.speedIdx] : 1;
+  if (!(debug.on && debug.paused)) acc += dt * mul;
+  else if (debug.stepOnce) { acc += CONFIG.STEP; debug.stepOnce = false; }
+  let steps = 0; const maxSteps = CONFIG.MAX_STEPS_PER_FRAME * Math.max(1, mul);
+  while (acc >= CONFIG.STEP && steps < maxSteps) {
+    if (debug.on && debug.bot) { botThink(); if (screen !== 'play' && (screen === 'title' || overTimer > CONFIG.RESTART_DELAY + 0.5)) { startOrRestart(); } }
+    update(CONFIG.STEP); acc -= CONFIG.STEP; steps++;
+  }
+  if (steps >= maxSteps) acc = 0;
+  draw(fps);
+  requestAnimationFrame(frame);
+}
+newGame();
+requestAnimationFrame(frame);
+window.__puff = { get G() { return G; }, get screen() { return screen; }, input, debug, CONFIG, update, press, release, startOrRestart, botThink, spawnPattern: p => spawnPattern(p), stageParams: () => stageParams() };
+</script>
+</body>
+</html>
