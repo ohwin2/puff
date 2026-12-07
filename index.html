@@ -12,6 +12,8 @@
   v0.5 — 풍선 겉모습 다양화(판정에는 영향 없음): 모양 6종(동그라미·길쭉이·하트·고양이·토끼·곰), 무늬 4종(민무늬·물방울·띠·별 스티커), 표정 4종
   v0.6 — 겉모습 추가(판정에는 영향 없음): 모양 6→13종(+쥐·병아리·구름·별·물방울·사과·유령), 무늬 4→10종(+하트·지그재그·체크·무지개·색종이·소용돌이),
          표정 4→11종(+졸림·고양이입·메롱·선글라스·뽀뽀·별눈·멍), 색 7→9가지. 디버그 [L]: 겉모습 순서대로 미리보기
+  v0.7 — BUG-005 수정: 금 자국·하이라이트가 하트·별 같은 오목한 모양에서 풍선 밖으로 삐져나오던 문제 → 몸통 윤곽 안에만 그림(하트는 금 위치를 조금 아래로).
+         귀여운 겉모습 추가(판정 영향 없음): 모양 13→19종(+돼지·판다·펭귄·햄스터·공룡·딸기), 표정 11→13종(+하트 눈·uwu), 머리 장식 3종(리본·꽃·고깔모자, 50%)
 -->
 <html lang="ko">
 <head>
@@ -71,9 +73,11 @@ const CONFIG = {
   TWIN_X: [95, 265], TWIN_LIMIT: [45, 80], // 쌍둥이: 좌우 2개 동시, 떼면 둘 다 확정
   // 겉모습(판정과 무관). 속성 표시(회색=무덤덤, 대각선 줄무늬=가속, 빨간 점선=빠름, 금색=금, 속도선=헬륨)와 겹치지 않는 것만 사용
   //   모든 모양은 몸통이 반지름 r 근처(0.9~1.2r)에 머물러서 크기 감각이 모양마다 크게 다르지 않게 함
-  SHAPES: ['round', 'round', 'tall', 'heart', 'cat', 'bunny', 'bear', 'mouse', 'chick', 'cloud', 'star', 'drop', 'apple', 'ghost'],  // round 2칸 = 기본 모양이 조금 더 자주
+  SHAPES: ['round', 'round', 'tall', 'heart', 'cat', 'bunny', 'bear', 'mouse', 'chick', 'cloud', 'star', 'drop', 'apple', 'ghost',
+           'pig', 'panda', 'penguin', 'hamster', 'dino', 'strawberry'],  // round 2칸 = 기본 모양이 조금 더 자주
   DECOS: ['none', 'none', 'dots', 'band', 'stars', 'hearts', 'zigzag', 'checker', 'rainbow', 'confetti', 'swirl'],
-  FACES: ['smile', 'happy', 'shiny', 'cheeky', 'sleepy', 'omega', 'tongue', 'cool', 'kissy', 'starry', 'derp'],
+  FACES: ['smile', 'happy', 'shiny', 'cheeky', 'sleepy', 'omega', 'tongue', 'cool', 'kissy', 'starry', 'derp', 'love', 'uwu'],
+  ACCS: ['none', 'none', 'none', 'bow', 'flower', 'partyhat'],   // 머리 오른쪽 위 장식 (사과·딸기는 자기 꼭지가 있어서 장식 없음)
   HUES: [200, 330, 160, 260, 20, 290, 120, 185, 230],  // 노랑(45 근처)은 금 풍선과 헷갈려서 뺌
   SHAKE_POP: 10, SHAKE_PERFECT: 3,
   HITSTOP_PERFECT: 0.05,
@@ -226,15 +230,16 @@ function makeBalloon(o) {
   const limit = lerp(lr[0], lr[1], G.rng());
   const pick = a => a[Math.floor(G.rng() * a.length)];
   const hue = pick(CONFIG.HUES);
-  let shape = pick(CONFIG.SHAPES), deco = pick(CONFIG.DECOS), face = pick(CONFIG.FACES);
-  if (o.shape) shape = o.shape; if (o.deco) deco = o.deco; if (o.face) face = o.face;   // 디버그 미리보기용 (난수는 똑같이 소비)
+  let shape = pick(CONFIG.SHAPES), deco = pick(CONFIG.DECOS), face = pick(CONFIG.FACES), acc = pick(CONFIG.ACCS);
+  if (o.shape) shape = o.shape; if (o.deco) deco = o.deco; if (o.face) face = o.face; if (o.acc) acc = o.acc;   // 디버그 미리보기용 (난수는 똑같이 소비)
+  if (shape === 'apple' || shape === 'strawberry') acc = 'none';
   const accel = o.accel !== undefined ? o.accel : G.rng() < st.accel;
   const stoic = o.stoic !== undefined ? o.stoic : G.rng() < st.stoic;
   const helium = o.noHelium ? false : o.helium !== undefined ? o.helium : G.rng() < st.helium;
   const b = {
     id: G.count, kind, accel, stoic, helium, limit, grow: 1, r: CONFIG.START_R, age: 0,
     life: st.life * (o.lifeMul || 1), crackWin: st.crackWin + (stoic ? CONFIG.STOIC_CRACK_BONUS : 0),
-    y: CONFIG.RISE_FROM, x: o.x || 180, hue, shape, deco, face, cracked: false, wob: 0,
+    y: CONFIG.RISE_FROM, x: o.x || 180, hue, shape, deco, face, acc, cracked: false, wob: 0,
     burstTime: 0, held: 0, dead: false,
   };
   assignBurst(b);
@@ -472,6 +477,7 @@ const POLAR = {
   star:  t => 0.92 + 0.2 * Math.cos(5 * (t + Math.PI / 2)),                     // 통통한 별 (꼭짓점이 위, 몸통이 너무 작아 보이지 않게)
   drop:  t => 1 + 0.32 * Math.pow(Math.max(0, -Math.sin(t)), 6),                // 물방울 (위가 뾰족)
   apple: t => 1.03 - 0.17 * Math.exp(-(angDiff(t, -Math.PI / 2) ** 2) / 0.05) - 0.06 * Math.exp(-(angDiff(t, Math.PI / 2) ** 2) / 0.08),
+  strawberry: t => 0.98 - 0.1 * Math.sin(t) + 0.16 * Math.pow(Math.max(0, Math.sin(t)), 10),   // 위가 넓고 아래가 살짝 뾰족
 };
 function polarPath(f, r) {
   const N = 72;
@@ -515,6 +521,26 @@ function shapePath(b, r) {
       ellSub(-r * 0.17, -r * 1.06, r * 0.22, r * 0.09, -Math.PI / 2 - 0.5);
       ellSub(0, -r * 1.14, r * 0.25, r * 0.1, -Math.PI / 2);
       ellSub(r * 0.17, -r * 1.06, r * 0.22, r * 0.09, -Math.PI / 2 + 0.5); break;
+    case 'pig':     // 접힌 세모 귀 (고양이보다 낮고 넓게)
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.85, -r * 0.45); ctx.lineTo(-r * 0.82, -r * 1.05); ctx.lineTo(-r * 0.36, -r * 0.88); ctx.closePath();
+      ctx.moveTo(r * 0.36, -r * 0.88); ctx.lineTo(r * 0.82, -r * 1.05); ctx.lineTo(r * 0.85, -r * 0.45); ctx.closePath(); break;
+    case 'panda':
+    case 'hamster': {   // 판다: 곰 귀 / 햄스터: 옆으로 넓은 몸 + 작은 귀
+      const ham = b.shape === 'hamster', er = ham ? r * 0.2 : r * 0.3, ex = ham ? r * 0.62 : r * 0.64, ey = ham ? -r * 0.78 : -r * 0.8;
+      ctx.ellipse(0, 0, ham ? r * 1.1 : r, ham ? r * 0.95 : r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-ex + er, ey); ctx.arc(-ex, ey, er, 0, Math.PI * 2);
+      ctx.moveTo(ex + er, ey); ctx.arc(ex, ey, er, 0, Math.PI * 2); break;
+    }
+    case 'penguin': ctx.ellipse(0, 0, r * 0.95, r * 1.08, 0, 0, Math.PI * 2); break;
+    case 'dino':    // 등(머리 위) 가시 4개
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      for (const a of [-2.25, -1.8, -1.35, -0.9]) {
+        ctx.moveTo(Math.cos(a - 0.17) * r * 0.95, Math.sin(a - 0.17) * r * 0.97);
+        ctx.lineTo(Math.cos(a) * r * 1.28, Math.sin(a) * r * 1.3);
+        ctx.lineTo(Math.cos(a + 0.17) * r * 0.95, Math.sin(a + 0.17) * r * 0.97); ctx.closePath();
+      }
+      break;
     case 'ghost': { // 아래가 물결인 유령
       ctx.arc(0, -r * 0.1, r * 0.95, Math.PI, 0);
       ctx.lineTo(r * 0.95, r * 0.72);
@@ -527,7 +553,7 @@ function shapePath(b, r) {
 }
 function shapeBottom(b, r) {
   if (POLAR[b.shape]) return r * POLAR[b.shape](Math.PI / 2);
-  return b.shape === 'tall' ? r * 1.22 : b.shape === 'heart' ? r * 1.0 : b.shape === 'round' ? r * 1.08 : b.shape === 'ghost' ? r * 0.95 : r * 1.02;
+  return b.shape === 'tall' ? r * 1.22 : b.shape === 'heart' ? r * 1.0 : b.shape === 'round' ? r * 1.08 : b.shape === 'ghost' || b.shape === 'hamster' ? r * 0.95 : b.shape === 'penguin' ? r * 1.08 : r * 1.02;
 }
 function drawBalloon(b) {
   const t = G.t;
@@ -557,6 +583,22 @@ function drawBalloon(b) {
   if (b.shape === 'bunny') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(sgn * r * 0.3, -r * 1.25, r * 0.09, r * 0.38, sgn * 0.15, 0, Math.PI * 2); ctx.fill(); } }
   if (b.shape === 'bear') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.62, -r * 0.82, r * 0.15, 0, Math.PI * 2); ctx.fill(); } }
   if (b.shape === 'mouse') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.84, -r * 0.66, r * 0.25, 0, Math.PI * 2); ctx.fill(); } }
+  if (b.shape === 'pig') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(sgn * r * 0.76, -r * 0.58); ctx.lineTo(sgn * r * 0.75, -r * 0.92); ctx.lineTo(sgn * r * 0.47, -r * 0.82); ctx.closePath(); ctx.fill(); } }
+  if (b.shape === 'hamster') {
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.62, -r * 0.78, r * 0.1, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';   // 볼주머니
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(sgn * r * 0.6, r * 0.28, r * 0.34, r * 0.28, 0, 0, Math.PI * 2); ctx.fill(); }
+  }
+  if (b.shape === 'panda') {   // 진한 귀 + 옅은 눈 주변 무늬 (긴장 얼굴의 > < 눈이 묻히지 않도록 옅게)
+    ctx.fillStyle = 'rgba(30,30,45,0.85)';
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.64, -r * 0.8, r * 0.3, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = 'rgba(30,30,45,0.28)';
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(sgn * r * 0.24, -r * 0.03, r * 0.17, r * 0.12, sgn * -0.5, 0, Math.PI * 2); ctx.fill(); }
+  }
+  if (b.shape === 'penguin') {   // 하얀 얼굴·배
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath(); ctx.ellipse(0, r * 0.18, r * 0.66, r * 0.82, 0, 0, Math.PI * 2); ctx.fill();
+  }
   // 무늬 (몸통 안쪽만)
   if (b.deco !== 'none') {
     ctx.save(); shapePath(b, r); ctx.clip();
@@ -572,6 +614,15 @@ function drawBalloon(b) {
     for (let d = -r * 2.4; d <= r * 2.4; d += step) { ctx.beginPath(); ctx.moveTo(d - r, -r * 1.8); ctx.lineTo(d + r, r * 1.3); ctx.stroke(); }
     ctx.restore();
   }
+  // 딸기 씨와 꼭지
+  if (b.shape === 'strawberry') {
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    for (const [px, py] of [[-0.5, -0.2], [0, -0.35], [0.5, -0.2], [-0.62, 0.25], [0.62, 0.25], [-0.3, 0.6], [0.3, 0.6], [0, 0.88], [-0.25, 0.32], [0.25, 0.32]]) {
+      ctx.beginPath(); ctx.ellipse(px * r, py * r, Math.max(1.2, r * 0.03), Math.max(2, r * 0.05), 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#5cc26b';
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i - 2) * 0.55; ctx.beginPath(); ctx.ellipse(Math.cos(a) * r * 0.22, -r * 1.0 + Math.sin(a) * r * 0.1 + r * 0.12, r * 0.2, r * 0.07, a, 0, Math.PI * 2); ctx.fill(); }
+  }
   // 사과 꼭지와 잎
   if (b.shape === 'apple') {
     ctx.strokeStyle = '#6b4a2b'; ctx.lineWidth = Math.max(2, r * 0.07); ctx.lineCap = 'round';
@@ -581,20 +632,23 @@ function drawBalloon(b) {
   // 매듭
   ctx.fillStyle = base;
   ctx.beginPath(); ctx.moveTo(-5, bot + 6); ctx.lineTo(5, bot + 6); ctx.lineTo(0, bot - 2); ctx.fill();
-  // 하이라이트
+  // 하이라이트와 금(crack) 신호는 몸통 윤곽 안쪽에만 그림 (BUG-005: 하트·별처럼 오목한 모양에서 밖으로 삐져나오던 문제)
+  ctx.save(); shapePath(b, r); ctx.clip();
   ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(-r * 0.38, -r * 0.42, r * 0.14, r * 0.24, -0.5, 0, 7); ctx.fill();
-  // 금(crack) 신호
   if (b.cracked) {
-    ctx.strokeStyle = 'rgba(30,20,20,0.85)'; ctx.lineWidth = 2.2;
-    ctx.beginPath(); ctx.moveTo(r * 0.15, -r * 0.7); ctx.lineTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.12, -r * 0.1); ctx.lineTo(r * 0.38, r * 0.15);
-    ctx.moveTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.55, -r * 0.4); ctx.stroke();
+    const cy = b.shape === 'heart' ? r * 0.15 : 0;   // 하트는 윗부분이 파여 있어서 금을 조금 아래로 내려 잘리지 않게
+    ctx.strokeStyle = 'rgba(30,20,20,0.85)'; ctx.lineWidth = 2.2; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(r * 0.15, -r * 0.62 + cy); ctx.lineTo(r * 0.3, -r * 0.35 + cy); ctx.lineTo(r * 0.12, -r * 0.1 + cy); ctx.lineTo(r * 0.38, r * 0.15 + cy);
+    ctx.moveTo(r * 0.3, -r * 0.35 + cy); ctx.lineTo(r * 0.52, -r * 0.4 + cy); ctx.stroke(); ctx.lineJoin = 'miter';
   }
+  ctx.restore();
+  drawAccessory(b, r);
   ctx.restore();
   drawFace(b, x, y, r);
   if (debug.on && debug.hitbox) {
     ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(b.x, b.y, b.limit, 0, 7); ctx.stroke();
     ctx.fillStyle = '#0f0'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(`한계 ${b.limit.toFixed(0)} 남은 ${remainToBurst(b).toFixed(2)}s ${b.shape}/${b.deco}/${b.face}`, b.x, b.y + r + 60);
+    ctx.fillText(`한계 ${b.limit.toFixed(0)} 남은 ${remainToBurst(b).toFixed(2)}s ${b.shape}/${b.deco}/${b.face}/${b.acc}`, b.x, b.y + r + 60);
   }
 }
 // 무늬. 흰 반투명 위주라 풍선 색·속성 표시를 덮지 않음. 위치가 무작위인 무늬는 풍선 번호로 고정된 난수를 써서 프레임마다 흔들리지 않게
@@ -668,6 +722,28 @@ function heartPath(cx, cy, s) {
   ctx.bezierCurveTo(cx + s * 1.0, cy - s * 1.0, cx + s * 1.3, cy + s * 0.1, cx, cy + s * 0.9);
   ctx.closePath(); ctx.fill();
 }
+// 머리 오른쪽 위 장식 (원점 = 풍선 중심). 금색·주황·회색은 속성 표시와 헷갈려서 쓰지 않음
+function drawAccessory(b, r) {
+  if (!b.acc || b.acc === 'none') return;
+  ctx.save(); ctx.translate(r * 0.62, -r * 0.74); ctx.rotate(0.45);
+  const s = r * 0.24;
+  if (b.acc === 'bow') {          // 분홍 리본
+    ctx.fillStyle = '#ff7eb6';
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(sgn * s * 1.2, -s * 0.9, sgn * s * 1.1, 0); ctx.quadraticCurveTo(sgn * s * 1.2, s * 0.9, 0, 0); ctx.fill(); }
+    ctx.fillStyle = '#ff4f9a'; ctx.beginPath(); ctx.arc(0, 0, s * 0.3, 0, 7); ctx.fill();
+  } else if (b.acc === 'flower') { // 흰 꽃
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; ctx.beginPath(); ctx.ellipse(Math.cos(a) * s * 0.55, Math.sin(a) * s * 0.55, s * 0.42, s * 0.3, a, 0, 7); ctx.fill(); }
+    ctx.fillStyle = '#ff9fc8'; ctx.beginPath(); ctx.arc(0, 0, s * 0.32, 0, 7); ctx.fill();
+  } else if (b.acc === 'partyhat') { // 고깔모자 (물방울 무늬, 줄무늬는 가속 표시라 안 씀)
+    ctx.translate(0, -s * 0.2);
+    ctx.fillStyle = '#8fe3d0'; ctx.beginPath(); ctx.moveTo(-s * 0.8, s * 0.6); ctx.lineTo(s * 0.8, s * 0.6); ctx.lineTo(0, -s * 1.5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    for (const [px, py] of [[-0.3, 0.25], [0.3, 0.2], [0, -0.45]]) { ctx.beginPath(); ctx.arc(px * s, py * s, s * 0.12, 0, 7); ctx.fill(); }
+    ctx.beginPath(); ctx.arc(0, -s * 1.5, s * 0.28, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
 // 표정: 평소엔 풍선마다 다르고, 흔들릴 때(긴장)는 모두 같은 얼굴 → 신호가 흐려지지 않게
 //   (> < 눈 + 지그재그 입은 긴장 전용. 평소 표정에는 쓰지 않음)
 function drawFace(b, x, y, r) {
@@ -707,15 +783,24 @@ function drawFace(b, x, y, r) {
     ctx.beginPath(); ctx.arc(x - ex, ey, e * 1.6, 0, 7); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x - ex + e * 0.5, ey - e * 0.5, e * 0.55, 0, 7); ctx.fill(); ctx.fillStyle = ink;
     ctx.beginPath(); ctx.arc(x + ex, ey + e * 0.4, e * 0.7, 0, 7); ctx.fill();
+  } else if (f === 'love') {    // 하트 눈
+    ctx.fillStyle = '#ff5c8a'; for (const sgn of [-1, 1]) heartPath(x + sgn * ex, ey, e * 1.5); ctx.fillStyle = ink;
+  } else if (f === 'uwu') {     // 웃는 눈 + ω 입
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * ex, ey + e * 0.6, e * 1.1, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
   } else {                      // smile · omega · tongue · kissy: 점 눈
     ctx.beginPath(); ctx.arc(x - ex, ey, e, 0, 7); ctx.arc(x + ex, ey, e, 0, 7); ctx.fill();
   }
-  // ---- 입 ----
-  if (f === 'sleepy') {
+  // ---- 입 ---- (돼지는 코, 펭귄은 부리가 입 자리를 대신함)
+  if (b.shape === 'pig') {
+    ctx.fillStyle = 'rgba(255,170,195,0.95)'; ctx.beginPath(); ctx.ellipse(x, y + r * 0.2, r * 0.2, r * 0.13, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = ink; for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(x + sgn * r * 0.07, y + r * 0.2, r * 0.03, r * 0.05, 0, 0, 7); ctx.fill(); }
+  } else if (b.shape === 'penguin') {
+    ctx.fillStyle = '#ff9e5e'; ctx.beginPath(); ctx.moveTo(x - r * 0.1, y + r * 0.1); ctx.lineTo(x + r * 0.1, y + r * 0.1); ctx.lineTo(x, y + r * 0.24); ctx.closePath(); ctx.fill(); ctx.fillStyle = ink;
+  } else if (f === 'sleepy') {
     ctx.beginPath(); ctx.arc(x, y + r * 0.22, Math.max(2, r * 0.05), 0, 7); ctx.stroke();
     ctx.font = `bold ${Math.max(9, r * 0.22)}px sans-serif`; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.fillText('z', x + r * 0.5, y - r * 0.48); ctx.font = `bold ${Math.max(7, r * 0.15)}px sans-serif`; ctx.fillText('z', x + r * 0.66, y - r * 0.66); ctx.fillStyle = ink;
-  } else if (f === 'omega') {   // ω
+  } else if (f === 'omega' || f === 'uwu') {   // ω
     for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * r * 0.07, y + r * 0.17, r * 0.07, 0, Math.PI); ctx.stroke(); }
   } else if (f === 'cool') {    // 씩 웃는 입
     ctx.beginPath(); ctx.moveTo(x - r * 0.12, y + r * 0.24); ctx.quadraticCurveTo(x + r * 0.04, y + r * 0.29, x + r * 0.16, y + r * 0.16); ctx.stroke();
@@ -818,7 +903,7 @@ window.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'ArrowUp'
 function debugSpawn(fn) { hissStop(); G.balloons = []; G.queue = []; fn(); input.needRelease = input.down; }
 const uniq = a => [...new Set(a)];
 // 겉모습 미리보기: 모양·무늬·표정을 각각 순서대로 돌림 (lookIdx가 늘 때마다 셋 다 다음 것으로)
-function lookAt(i) { const S = uniq(CONFIG.SHAPES), D = uniq(CONFIG.DECOS), F = uniq(CONFIG.FACES); return { shape: S[i % S.length], deco: D[i % D.length], face: F[i % F.length] }; }
+function lookAt(i) { const S = uniq(CONFIG.SHAPES), D = uniq(CONFIG.DECOS), F = uniq(CONFIG.FACES), A = uniq(CONFIG.ACCS); return { shape: S[i % S.length], deco: D[i % D.length], face: F[i % F.length], acc: A[i % A.length] }; }
 function handleDebugKey(k) {
   const lk = k.toLowerCase();
   if (lk === 'i') { debug.invincible = !debug.invincible; return true; }
