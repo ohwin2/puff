@@ -9,6 +9,9 @@
   v0.3 — 패턴 4종 추가: 무덤덤 풍선(흔들림 없음, PERFECT ×1.25), 헬륨 풍선(빨리 날아감), 릴레이(작은 풍선 3연속), 쌍둥이(2개 동시, 한 번에 확정).
          난이도 상향: 하트 회복 PERFECT 8번→12번마다, 금 신호 시간 단계별 약 10% 단축
   v0.4 — 하트 제거: 풍선이 한 번이라도 터지거나 날아가면 즉시 게임오버 (하트 회복 규칙도 삭제)
+  v0.5 — 풍선 겉모습 다양화(판정에는 영향 없음): 모양 6종(동그라미·길쭉이·하트·고양이·토끼·곰), 무늬 4종(민무늬·물방울·띠·별 스티커), 표정 4종
+  v0.6 — 겉모습 추가(판정에는 영향 없음): 모양 6→13종(+쥐·병아리·구름·별·물방울·사과·유령), 무늬 4→10종(+하트·지그재그·체크·무지개·색종이·소용돌이),
+         표정 4→11종(+졸림·고양이입·메롱·선글라스·뽀뽀·별눈·멍), 색 7→9가지. 디버그 [L]: 겉모습 순서대로 미리보기
 -->
 <html lang="ko">
 <head>
@@ -66,6 +69,12 @@ const CONFIG = {
   HELIUM_SLACK: 0.45,          // 헬륨 풍선: 수명 = 터지는 시간 + 0.45초 (머뭇거리면 날아감)
   RELAY_COUNT: 3, RELAY_DELAY: 0.12, RELAY_LIMIT: [45, 80], RELAY_LIFE_MUL: 0.8, // 릴레이: 작은 풍선 3개 연속
   TWIN_X: [95, 265], TWIN_LIMIT: [45, 80], // 쌍둥이: 좌우 2개 동시, 떼면 둘 다 확정
+  // 겉모습(판정과 무관). 속성 표시(회색=무덤덤, 대각선 줄무늬=가속, 빨간 점선=빠름, 금색=금, 속도선=헬륨)와 겹치지 않는 것만 사용
+  //   모든 모양은 몸통이 반지름 r 근처(0.9~1.2r)에 머물러서 크기 감각이 모양마다 크게 다르지 않게 함
+  SHAPES: ['round', 'round', 'tall', 'heart', 'cat', 'bunny', 'bear', 'mouse', 'chick', 'cloud', 'star', 'drop', 'apple', 'ghost'],  // round 2칸 = 기본 모양이 조금 더 자주
+  DECOS: ['none', 'none', 'dots', 'band', 'stars', 'hearts', 'zigzag', 'checker', 'rainbow', 'confetti', 'swirl'],
+  FACES: ['smile', 'happy', 'shiny', 'cheeky', 'sleepy', 'omega', 'tongue', 'cool', 'kissy', 'starry', 'derp'],
+  HUES: [200, 330, 160, 260, 20, 290, 120, 185, 230],  // 노랑(45 근처)은 금 풍선과 헷갈려서 뺌
   SHAKE_POP: 10, SHAKE_PERFECT: 3,
   HITSTOP_PERFECT: 0.05,
   RESTART_DELAY: 0.5,
@@ -146,7 +155,7 @@ function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch
 let G = null, screen = 'title', overTimer = 0;
 let hiScore = Number(store.get('puff_hi')) || 0;
 const input = { down: false, needRelease: false };   // needRelease: 새 풍선(또는 터진 뒤)은 다시 눌러야 부풂
-const debug = { on: params.get('debug') === '1', invincible: false, speedIdx: 1, paused: false, stepOnce: false, bot: false, hitbox: true };
+const debug = { on: params.get('debug') === '1', invincible: false, speedIdx: 1, paused: false, stepOnce: false, bot: false, hitbox: true, lookIdx: -1 };
 const SPEEDS = [0.25, 1, 2, 4];
 let fixedSeed = params.has('seed') ? (Number(params.get('seed')) >>> 0) : null;
 
@@ -215,14 +224,17 @@ function makeBalloon(o) {
   const kind = o.kind || (r < st.gold ? 'gold' : r < st.gold + st.fast ? 'fast' : 'normal');
   const lr = o.limitRange || [st.limitMin, CONFIG.LIMIT_MAX];
   const limit = lerp(lr[0], lr[1], G.rng());
-  const hue = [200, 330, 160, 260, 20][Math.floor(G.rng() * 5)];
+  const pick = a => a[Math.floor(G.rng() * a.length)];
+  const hue = pick(CONFIG.HUES);
+  let shape = pick(CONFIG.SHAPES), deco = pick(CONFIG.DECOS), face = pick(CONFIG.FACES);
+  if (o.shape) shape = o.shape; if (o.deco) deco = o.deco; if (o.face) face = o.face;   // 디버그 미리보기용 (난수는 똑같이 소비)
   const accel = o.accel !== undefined ? o.accel : G.rng() < st.accel;
   const stoic = o.stoic !== undefined ? o.stoic : G.rng() < st.stoic;
   const helium = o.noHelium ? false : o.helium !== undefined ? o.helium : G.rng() < st.helium;
   const b = {
-    kind, accel, stoic, helium, limit, grow: 1, r: CONFIG.START_R, age: 0,
+    id: G.count, kind, accel, stoic, helium, limit, grow: 1, r: CONFIG.START_R, age: 0,
     life: st.life * (o.lifeMul || 1), crackWin: st.crackWin + (stoic ? CONFIG.STOIC_CRACK_BONUS : 0),
-    y: CONFIG.RISE_FROM, x: o.x || 180, hue, cracked: false, wob: 0,
+    y: CONFIG.RISE_FROM, x: o.x || 180, hue, shape, deco, face, cracked: false, wob: 0,
     burstTime: 0, held: 0, dead: false,
   };
   assignBurst(b);
@@ -452,65 +464,274 @@ function drawWorld() {
   ctx.globalAlpha = 1;
   if (G.flash > 0) { ctx.fillStyle = `rgba(255,240,180,${G.flash})`; ctx.fillRect(0, 0, 360, 640); }
 }
+// 각도 차이(-π~π)
+const angDiff = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+// 극좌표로 정의한 모양: 각도 t(아래쪽 = π/2)에서의 반지름 배수. 한 줄짜리 윤곽이라 테두리(무덤덤·빠른)도 깔끔하게 그려짐
+const POLAR = {
+  cloud: t => 0.9 + 0.12 * Math.abs(Math.cos(4.5 * (t + Math.PI / 2))),        // 몽글몽글 9개
+  star:  t => 0.92 + 0.2 * Math.cos(5 * (t + Math.PI / 2)),                     // 통통한 별 (꼭짓점이 위, 몸통이 너무 작아 보이지 않게)
+  drop:  t => 1 + 0.32 * Math.pow(Math.max(0, -Math.sin(t)), 6),                // 물방울 (위가 뾰족)
+  apple: t => 1.03 - 0.17 * Math.exp(-(angDiff(t, -Math.PI / 2) ** 2) / 0.05) - 0.06 * Math.exp(-(angDiff(t, Math.PI / 2) ** 2) / 0.08),
+};
+function polarPath(f, r) {
+  const N = 72;
+  for (let i = 0; i <= N; i++) {
+    const t = -Math.PI + i / N * Math.PI * 2, p = r * f(t);
+    if (i === 0) ctx.moveTo(Math.cos(t) * p, Math.sin(t) * p); else ctx.lineTo(Math.cos(t) * p, Math.sin(t) * p);
+  }
+  ctx.closePath();
+}
+// 회전된 타원 하위 경로 (시작점으로 먼저 옮겨서 이전 점과 선이 이어지지 않게)
+function ellSub(cx, cy, rx, ry, rot) { ctx.moveTo(cx + Math.cos(rot) * rx, cy + Math.sin(rot) * rx); ctx.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2); }
+// 모양별 윤곽 경로 (원점 = 풍선 중심, r = 현재 반지름). 귀·머리깃은 몸통에 붙은 하위 경로 (모두 시계 방향 → nonzero 채우기에서 구멍 없음)
+function shapePath(b, r) {
+  ctx.beginPath();
+  if (POLAR[b.shape]) { polarPath(POLAR[b.shape], r); return; }
+  switch (b.shape) {
+    case 'tall': ctx.ellipse(0, 0, r * 0.84, r * 1.22, 0, 0, Math.PI * 2); break;
+    case 'heart':
+      ctx.moveTo(0, r * 1.0);
+      ctx.bezierCurveTo(-r * 1.35, r * 0.15, -r * 1.1, -r * 1.05, 0, -r * 0.5);
+      ctx.bezierCurveTo(r * 1.1, -r * 1.05, r * 1.35, r * 0.15, 0, r * 1.0);
+      ctx.closePath(); break;
+    case 'cat':
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.78, -r * 0.5); ctx.lineTo(-r * 0.62, -r * 1.22); ctx.lineTo(-r * 0.2, -r * 0.9); ctx.closePath();
+      ctx.moveTo(r * 0.2, -r * 0.9); ctx.lineTo(r * 0.62, -r * 1.22); ctx.lineTo(r * 0.78, -r * 0.5); ctx.closePath(); break;   // 왼쪽 귀와 같은 회전 방향(반대면 nonzero 채우기에서 구멍이 남)
+    case 'bunny':
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.3 + r * 0.2, -r * 1.25); ctx.ellipse(-r * 0.3, -r * 1.25, r * 0.2, r * 0.55, -0.15, 0, Math.PI * 2);
+      ctx.moveTo(r * 0.3 + r * 0.2, -r * 1.25); ctx.ellipse(r * 0.3, -r * 1.25, r * 0.2, r * 0.55, 0.15, 0, Math.PI * 2); break;
+    case 'bear':
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.62 + r * 0.3, -r * 0.82); ctx.arc(-r * 0.62, -r * 0.82, r * 0.3, 0, Math.PI * 2);
+      ctx.moveTo(r * 0.62 + r * 0.3, -r * 0.82); ctx.arc(r * 0.62, -r * 0.82, r * 0.3, 0, Math.PI * 2); break;
+    case 'mouse':   // 옆으로 큰 동그란 귀
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.8 + r * 0.42, -r * 0.62); ctx.arc(-r * 0.8, -r * 0.62, r * 0.42, 0, Math.PI * 2);
+      ctx.moveTo(r * 0.8 + r * 0.42, -r * 0.62); ctx.arc(r * 0.8, -r * 0.62, r * 0.42, 0, Math.PI * 2); break;
+    case 'chick':   // 머리 위 깃털 3가닥
+      ctx.ellipse(0, 0, r, r * 1.02, 0, 0, Math.PI * 2);
+      ellSub(-r * 0.17, -r * 1.06, r * 0.22, r * 0.09, -Math.PI / 2 - 0.5);
+      ellSub(0, -r * 1.14, r * 0.25, r * 0.1, -Math.PI / 2);
+      ellSub(r * 0.17, -r * 1.06, r * 0.22, r * 0.09, -Math.PI / 2 + 0.5); break;
+    case 'ghost': { // 아래가 물결인 유령
+      ctx.arc(0, -r * 0.1, r * 0.95, Math.PI, 0);
+      ctx.lineTo(r * 0.95, r * 0.72);
+      const w = r * 1.9 / 3;
+      for (let k = 0; k < 3; k++) { const x0 = r * 0.95 - k * w, x1 = x0 - w; ctx.quadraticCurveTo((x0 + x1) / 2, r * 1.18, x1, r * 0.72); }
+      ctx.closePath(); break;
+    }
+    default: ctx.ellipse(0, 0, r, r * 1.08, 0, 0, Math.PI * 2);
+  }
+}
+function shapeBottom(b, r) {
+  if (POLAR[b.shape]) return r * POLAR[b.shape](Math.PI / 2);
+  return b.shape === 'tall' ? r * 1.22 : b.shape === 'heart' ? r * 1.0 : b.shape === 'round' ? r * 1.08 : b.shape === 'ghost' ? r * 0.95 : r * 1.02;
+}
 function drawBalloon(b) {
   const t = G.t;
   const wob = b.wob * b.wob;
   const jx = Math.sin(t * (30 + 40 * wob)) * wob * 3;
   const sxk = 1 + Math.sin(t * 50) * wob * 0.04, syk = 1 - Math.sin(t * 50) * wob * 0.04;
-  const x = b.x + jx, y = b.y;
+  const x = b.x + jx, y = b.y, r = b.r, bot = shapeBottom(b, r);
   // 끈
   ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(x, y + b.r); ctx.quadraticCurveTo(x + 8, y + b.r + 25, x, y + b.r + 45); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y + bot + 4); ctx.quadraticCurveTo(x + 8, y + bot + 29, x, y + bot + 49); ctx.stroke();
   // 헬륨: 위로 솟는 속도선
   if (b.helium) {
     ctx.strokeStyle = 'rgba(159,232,255,0.6)'; ctx.lineWidth = 2;
-    for (let i = -1; i <= 1; i++) { const lx = x + i * b.r * 0.6, ly = y + b.r * 1.15 + ((t * 120 + i * 17) % 20); ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx, ly + 14); ctx.stroke(); }
+    for (let i = -1; i <= 1; i++) { const lx = x + i * r * 0.6, ly = y + bot + 10 + ((t * 120 + i * 17) % 20); ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx, ly + 14); ctx.stroke(); }
   }
   ctx.save(); ctx.translate(x, y); ctx.scale(sxk, syk);
-  let fill = ctx.createRadialGradient(-b.r * 0.3, -b.r * 0.3, 2, 0, 0, b.r);
-  if (b.kind === 'gold') { fill.addColorStop(0, '#fff6c0'); fill.addColorStop(1, '#e0a400'); }
-  else if (b.stoic) { fill.addColorStop(0, '#e4e7ee'); fill.addColorStop(1, '#7d8596'); }
-  else if (b.helium) { fill.addColorStop(0, '#f4fdff'); fill.addColorStop(1, `hsl(${b.hue},60%,72%)`); }
-  else { fill.addColorStop(0, `hsl(${b.hue},90%,${80 + wob * 10}%)`); fill.addColorStop(1, `hsl(${b.hue},${80 - wob * 30}%,${50 + wob * 15}%)`); }
-  ctx.fillStyle = fill;
-  ctx.beginPath(); ctx.ellipse(0, 0, b.r, b.r * 1.08, 0, 0, Math.PI * 2); ctx.fill();
-  if (b.stoic) { ctx.strokeStyle = '#5b6375'; ctx.lineWidth = 4; ctx.stroke(); }
-  if (b.kind === 'fast') { ctx.strokeStyle = '#ff5a5f'; ctx.lineWidth = 3; ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]); }
-  if (b.accel) {   // 가속 풍선: 대각선 줄무늬
-    ctx.save(); ctx.beginPath(); ctx.ellipse(0, 0, b.r, b.r * 1.08, 0, 0, Math.PI * 2); ctx.clip();
-    ctx.strokeStyle = 'rgba(255,170,90,0.55)'; ctx.lineWidth = Math.max(4, b.r * 0.12);
-    const step = Math.max(12, b.r * 0.4);
-    for (let d = -b.r * 2.2; d <= b.r * 2.2; d += step) { ctx.beginPath(); ctx.moveTo(d - b.r, -b.r * 1.2); ctx.lineTo(d + b.r, b.r * 1.2); ctx.stroke(); }
+  const fill = ctx.createRadialGradient(-r * 0.3, -r * 0.3, 2, 0, 0, r * 1.1);
+  let base;
+  if (b.kind === 'gold') { fill.addColorStop(0, '#fff6c0'); fill.addColorStop(1, '#e0a400'); base = '#e0a400'; }
+  else if (b.stoic) { fill.addColorStop(0, '#e4e7ee'); fill.addColorStop(1, '#7d8596'); base = '#7d8596'; }
+  else if (b.helium) { fill.addColorStop(0, '#f4fdff'); fill.addColorStop(1, `hsl(${b.hue},60%,72%)`); base = `hsl(${b.hue},60%,72%)`; }
+  else { fill.addColorStop(0, `hsl(${b.hue},90%,${80 + wob * 10}%)`); fill.addColorStop(1, `hsl(${b.hue},${80 - wob * 30}%,${50 + wob * 15}%)`); base = `hsl(${b.hue},75%,45%)`; }
+  ctx.fillStyle = fill; shapePath(b, r); ctx.fill('nonzero');
+  // 귀 안쪽 (고양이·토끼·곰·쥐)
+  ctx.fillStyle = 'rgba(255,190,210,0.7)';
+  if (b.shape === 'cat') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(sgn * r * 0.66, -r * 0.62); ctx.lineTo(sgn * r * 0.6, -r * 1.05); ctx.lineTo(sgn * r * 0.33, -r * 0.84); ctx.closePath(); ctx.fill(); } }
+  if (b.shape === 'bunny') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(sgn * r * 0.3, -r * 1.25, r * 0.09, r * 0.38, sgn * 0.15, 0, Math.PI * 2); ctx.fill(); } }
+  if (b.shape === 'bear') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.62, -r * 0.82, r * 0.15, 0, Math.PI * 2); ctx.fill(); } }
+  if (b.shape === 'mouse') { for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(sgn * r * 0.84, -r * 0.66, r * 0.25, 0, Math.PI * 2); ctx.fill(); } }
+  // 무늬 (몸통 안쪽만)
+  if (b.deco !== 'none') {
+    ctx.save(); shapePath(b, r); ctx.clip();
+    drawDeco(b, r);
     ctx.restore();
   }
+  if (b.stoic) { ctx.strokeStyle = '#5b6375'; ctx.lineWidth = 4; shapePath(b, r); ctx.stroke(); }
+  if (b.kind === 'fast') { ctx.strokeStyle = '#ff5a5f'; ctx.lineWidth = 3; ctx.setLineDash([5, 4]); shapePath(b, r); ctx.stroke(); ctx.setLineDash([]); }
+  if (b.accel) {   // 가속 풍선: 대각선 줄무늬
+    ctx.save(); shapePath(b, r); ctx.clip();
+    ctx.strokeStyle = 'rgba(255,170,90,0.55)'; ctx.lineWidth = Math.max(4, r * 0.12);
+    const step = Math.max(12, r * 0.4);
+    for (let d = -r * 2.4; d <= r * 2.4; d += step) { ctx.beginPath(); ctx.moveTo(d - r, -r * 1.8); ctx.lineTo(d + r, r * 1.3); ctx.stroke(); }
+    ctx.restore();
+  }
+  // 사과 꼭지와 잎
+  if (b.shape === 'apple') {
+    ctx.strokeStyle = '#6b4a2b'; ctx.lineWidth = Math.max(2, r * 0.07); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.82); ctx.quadraticCurveTo(-r * 0.02, -r * 1.05, r * 0.1, -r * 1.2); ctx.stroke(); ctx.lineCap = 'butt';
+    ctx.fillStyle = '#5cc26b'; ctx.beginPath(); ctx.ellipse(r * 0.28, -r * 1.06, r * 0.2, r * 0.09, -0.45, 0, Math.PI * 2); ctx.fill();
+  }
   // 매듭
-  ctx.fillStyle = b.kind === 'gold' ? '#c08a00' : b.stoic ? '#5b6375' : `hsl(${b.hue},70%,40%)`;
-  ctx.beginPath(); ctx.moveTo(-5, b.r * 1.08 + 6); ctx.lineTo(5, b.r * 1.08 + 6); ctx.lineTo(0, b.r * 1.08 - 2); ctx.fill();
+  ctx.fillStyle = base;
+  ctx.beginPath(); ctx.moveTo(-5, bot + 6); ctx.lineTo(5, bot + 6); ctx.lineTo(0, bot - 2); ctx.fill();
   // 하이라이트
-  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(-b.r * 0.38, -b.r * 0.42, b.r * 0.14, b.r * 0.24, -0.5, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(-r * 0.38, -r * 0.42, r * 0.14, r * 0.24, -0.5, 0, 7); ctx.fill();
   // 금(crack) 신호
   if (b.cracked) {
     ctx.strokeStyle = 'rgba(30,20,20,0.85)'; ctx.lineWidth = 2.2;
-    const r = b.r;
     ctx.beginPath(); ctx.moveTo(r * 0.15, -r * 0.7); ctx.lineTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.12, -r * 0.1); ctx.lineTo(r * 0.38, r * 0.15);
     ctx.moveTo(r * 0.3, -r * 0.35); ctx.lineTo(r * 0.55, -r * 0.4); ctx.stroke();
   }
   ctx.restore();
-  // 얼굴: 흔들릴수록 긴장 (무덤덤 풍선은 늘 일자 입)
-  ctx.fillStyle = 'rgba(20,20,40,0.75)';
-  const e = Math.max(3, b.r * 0.07);
-  ctx.beginPath(); ctx.arc(x - b.r * 0.22, y - b.r * 0.05, e, 0, 7); ctx.arc(x + b.r * 0.22, y - b.r * 0.05, e, 0, 7); ctx.fill();
-  ctx.strokeStyle = 'rgba(20,20,40,0.75)'; ctx.lineWidth = 2;
-  ctx.beginPath();
-  if (b.stoic) { ctx.moveTo(x - b.r * 0.15, y + b.r * 0.22); ctx.lineTo(x + b.r * 0.15, y + b.r * 0.22); }
-  else if (b.wob > 0.5) { for (let i = -3; i <= 3; i++) ctx.lineTo(x + i * b.r * 0.06, y + b.r * 0.22 + (i % 2 ? 3 : -3)); }
-  else ctx.arc(x, y + b.r * 0.12, b.r * 0.15, 0.2, Math.PI - 0.2);
-  ctx.stroke();
+  drawFace(b, x, y, r);
   if (debug.on && debug.hitbox) {
     ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(b.x, b.y, b.limit, 0, 7); ctx.stroke();
     ctx.fillStyle = '#0f0'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(`한계 ${b.limit.toFixed(0)} 남은 ${remainToBurst(b).toFixed(2)}s`, b.x, b.y + b.r + 60);
+    ctx.fillText(`한계 ${b.limit.toFixed(0)} 남은 ${remainToBurst(b).toFixed(2)}s ${b.shape}/${b.deco}/${b.face}`, b.x, b.y + r + 60);
   }
+}
+// 무늬. 흰 반투명 위주라 풍선 색·속성 표시를 덮지 않음. 위치가 무작위인 무늬는 풍선 번호로 고정된 난수를 써서 프레임마다 흔들리지 않게
+function drawDeco(b, r) {
+  ctx.fillStyle = 'rgba(255,255,255,0.32)';
+  switch (b.deco) {
+    case 'dots': {
+      const step = Math.max(14, r * 0.45), dr = Math.max(2.5, r * 0.08);
+      for (let yy = -r * 1.3; yy <= r * 1.3; yy += step) for (let xx = -r * 1.3 + ((Math.round(yy / step) & 1) ? step / 2 : 0); xx <= r * 1.3; xx += step) { ctx.beginPath(); ctx.arc(xx, yy, dr, 0, 7); ctx.fill(); }
+      break;
+    }
+    case 'band':
+      ctx.fillRect(-r * 1.5, r * 0.35, r * 3, r * 0.22); ctx.fillStyle = 'rgba(0,0,0,0.12)'; ctx.fillRect(-r * 1.5, r * 0.6, r * 3, r * 0.08); break;
+    case 'stars': {
+      const pts = [[-0.55, 0.45, 0.16], [0.6, 0.3, 0.12], [0.1, 0.7, 0.1], [0.62, -0.35, 0.09]];
+      for (const [px, py, ps] of pts) starPath(px * r, py * r, Math.max(3, ps * r));
+      break;
+    }
+    case 'hearts': {
+      const pts = [[-0.55, 0.48, 0.15], [0.58, 0.38, 0.12], [0.05, 0.74, 0.1], [0.62, -0.4, 0.09], [-0.68, -0.12, 0.08]];
+      for (const [px, py, ps] of pts) heartPath(px * r, py * r, Math.max(3, ps * r));
+      break;
+    }
+    case 'zigzag': {
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = Math.max(3, r * 0.09); ctx.lineJoin = 'round';
+      const st = Math.max(8, r * 0.2);
+      for (const yy of [r * 0.5, r * 0.78]) { ctx.beginPath(); let i = 0; for (let xx = -r * 1.4; xx <= r * 1.4; xx += st, i++) ctx.lineTo(xx, yy + (i % 2 ? r * 0.08 : -r * 0.08)); ctx.stroke(); }
+      ctx.lineJoin = 'miter'; break;
+    }
+    case 'checker': {
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      const st = Math.max(12, r * 0.38);
+      for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) if (((i + j) & 1) === 0) ctx.fillRect(i * st, j * st, st, st);
+      break;
+    }
+    case 'rainbow': {
+      const cols = ['rgba(255,140,190,0.5)', 'rgba(140,200,255,0.5)', 'rgba(150,235,170,0.5)'];
+      ctx.lineWidth = Math.max(3, r * 0.13);
+      cols.forEach((c, i) => { ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(0, r * 1.45, r * (1.05 - i * 0.15), Math.PI, Math.PI * 2); ctx.stroke(); });
+      break;
+    }
+    case 'confetti': {
+      const rnd = mulberry32(b.id * 7919 + 13), cols = ['#ff9fc8', '#8fe3d0', '#a9c8ff', '#d6b3ff', '#ffffff'];
+      ctx.globalAlpha = 0.7;
+      for (let i = 0; i < 12; i++) {
+        const px = (rnd() * 2 - 1) * r * 1.05, py = (rnd() * 2 - 1) * r * 1.05, a = rnd() * Math.PI;
+        ctx.save(); ctx.translate(px, py); ctx.rotate(a); ctx.fillStyle = cols[i % cols.length];
+        ctx.fillRect(-r * 0.07, -r * 0.025, r * 0.14, r * 0.05); ctx.restore();
+      }
+      ctx.globalAlpha = 1; break;
+    }
+    case 'swirl': {
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)'; ctx.lineWidth = Math.max(2, r * 0.055); ctx.lineCap = 'round';
+      for (const [cx, cy, R] of [[-0.45, 0.45, 0.3], [0.55, -0.42, 0.18]]) {
+        ctx.beginPath();
+        for (let a = 0; a <= Math.PI * 4; a += 0.15) { const rr = r * R * a / (Math.PI * 4); ctx.lineTo(cx * r + Math.cos(a) * rr, cy * r + Math.sin(a) * rr); }
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt'; break;
+    }
+  }
+}
+function starPath(cx, cy, s) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? s * 0.45 : s; ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+  ctx.closePath(); ctx.fill();
+}
+function heartPath(cx, cy, s) {
+  ctx.beginPath(); ctx.moveTo(cx, cy + s * 0.9);
+  ctx.bezierCurveTo(cx - s * 1.3, cy + s * 0.1, cx - s * 1.0, cy - s * 1.0, cx, cy - s * 0.45);
+  ctx.bezierCurveTo(cx + s * 1.0, cy - s * 1.0, cx + s * 1.3, cy + s * 0.1, cx, cy + s * 0.9);
+  ctx.closePath(); ctx.fill();
+}
+// 표정: 평소엔 풍선마다 다르고, 흔들릴 때(긴장)는 모두 같은 얼굴 → 신호가 흐려지지 않게
+//   (> < 눈 + 지그재그 입은 긴장 전용. 평소 표정에는 쓰지 않음)
+function drawFace(b, x, y, r) {
+  const ink = 'rgba(20,20,40,0.78)';
+  const e = Math.max(3, r * 0.07), ex = r * 0.22, ey = y - r * 0.05, my = y + r * 0.12;
+  ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  const tense = !b.stoic && b.wob > 0.5;
+  if (b.stoic) {
+    ctx.beginPath(); ctx.arc(x - ex, ey, e, 0, 7); ctx.arc(x + ex, ey, e, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x - r * 0.15, y + r * 0.22); ctx.lineTo(x + r * 0.15, y + r * 0.22); ctx.stroke(); ctx.lineCap = 'butt'; return;
+  }
+  if (tense) {   // 긴장: > < 눈 + 지그재그 입
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sgn * ex - e * 0.9 * sgn, ey - e); ctx.lineTo(x + sgn * ex + e * 0.6 * sgn, ey); ctx.lineTo(x + sgn * ex - e * 0.9 * sgn, ey + e); ctx.stroke(); }
+    ctx.beginPath(); for (let i = -3; i <= 3; i++) ctx.lineTo(x + i * r * 0.06, y + r * 0.22 + (i % 2 ? 3 : -3)); ctx.stroke(); ctx.lineCap = 'butt'; return;
+  }
+  const f = b.face;
+  // ---- 눈 ----
+  if (f === 'happy') {          // 웃는 눈 ^ ^
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * ex, ey + e * 0.6, e * 1.1, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
+  } else if (f === 'shiny') {   // 반짝이는 큰 눈
+    for (const sgn of [-1, 1]) { ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(x + sgn * ex, ey, e * 1.5, 0, 7); ctx.fill(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x + sgn * ex - e * 0.5, ey - e * 0.5, e * 0.5, 0, 7); ctx.fill(); }
+    ctx.fillStyle = ink;
+  } else if (f === 'cheeky') {  // 윙크
+    ctx.beginPath(); ctx.arc(x - ex, ey, e, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x + ex - e, ey); ctx.lineTo(x + ex + e, ey); ctx.stroke();
+  } else if (f === 'sleepy') {  // 감은 눈 ‿ ‿
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * ex, ey - e * 0.4, e * 1.1, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke(); }
+  } else if (f === 'cool') {    // 선글라스
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.ellipse(x + sgn * ex, ey, e * 1.9, e * 1.35, 0, 0, 7); ctx.fill(); }
+    ctx.beginPath(); ctx.moveTo(x - ex + e * 1.6, ey - e * 0.5); ctx.lineTo(x + ex - e * 1.6, ey - e * 0.5); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1.5;
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sgn * ex - e * 1.1, ey - e * 0.4); ctx.lineTo(x + sgn * ex - e * 0.4, ey - e * 0.9); ctx.stroke(); }
+    ctx.strokeStyle = ink; ctx.lineWidth = 2;
+  } else if (f === 'starry') {  // 별 눈
+    for (const sgn of [-1, 1]) starPath(x + sgn * ex, ey, e * 1.8);
+  } else if (f === 'derp') {    // 짝짝이 눈
+    ctx.beginPath(); ctx.arc(x - ex, ey, e * 1.6, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x - ex + e * 0.5, ey - e * 0.5, e * 0.55, 0, 7); ctx.fill(); ctx.fillStyle = ink;
+    ctx.beginPath(); ctx.arc(x + ex, ey + e * 0.4, e * 0.7, 0, 7); ctx.fill();
+  } else {                      // smile · omega · tongue · kissy: 점 눈
+    ctx.beginPath(); ctx.arc(x - ex, ey, e, 0, 7); ctx.arc(x + ex, ey, e, 0, 7); ctx.fill();
+  }
+  // ---- 입 ----
+  if (f === 'sleepy') {
+    ctx.beginPath(); ctx.arc(x, y + r * 0.22, Math.max(2, r * 0.05), 0, 7); ctx.stroke();
+    ctx.font = `bold ${Math.max(9, r * 0.22)}px sans-serif`; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('z', x + r * 0.5, y - r * 0.48); ctx.font = `bold ${Math.max(7, r * 0.15)}px sans-serif`; ctx.fillText('z', x + r * 0.66, y - r * 0.66); ctx.fillStyle = ink;
+  } else if (f === 'omega') {   // ω
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * r * 0.07, y + r * 0.17, r * 0.07, 0, Math.PI); ctx.stroke(); }
+  } else if (f === 'cool') {    // 씩 웃는 입
+    ctx.beginPath(); ctx.moveTo(x - r * 0.12, y + r * 0.24); ctx.quadraticCurveTo(x + r * 0.04, y + r * 0.29, x + r * 0.16, y + r * 0.16); ctx.stroke();
+  } else if (f === 'kissy') {   // 3 모양 입
+    for (const dy of [0.17, 0.27]) { ctx.beginPath(); ctx.arc(x + r * 0.01, y + r * dy, r * 0.05, -Math.PI / 2, Math.PI / 2); ctx.stroke(); }
+  } else if (f === 'derp') {    // 물결 입
+    ctx.beginPath(); ctx.moveTo(x - r * 0.14, y + r * 0.22); ctx.quadraticCurveTo(x - r * 0.07, y + r * 0.16, x, y + r * 0.22); ctx.quadraticCurveTo(x + r * 0.07, y + r * 0.28, x + r * 0.14, y + r * 0.22); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(x, my, r * 0.15, 0.2, Math.PI - 0.2); ctx.stroke();
+    if (f === 'cheeky') { ctx.fillStyle = '#ff7a9a'; ctx.beginPath(); ctx.ellipse(x + r * 0.06, y + r * 0.3, r * 0.06, r * 0.05, 0, 0, 7); ctx.fill(); }
+    if (f === 'tongue') { ctx.fillStyle = '#ff7a9a'; ctx.beginPath(); ctx.arc(x, my + r * 0.145, r * 0.075, 0, Math.PI); ctx.fill(); }
+  }
+  // 볼터치 (뽀뽀는 더 진하게)
+  ctx.fillStyle = f === 'kissy' ? 'rgba(255,110,150,0.6)' : 'rgba(255,120,150,0.35)';
+  ctx.beginPath(); ctx.ellipse(x - r * 0.4, y + r * 0.12, r * 0.1, r * 0.06, 0, 0, 7); ctx.ellipse(x + r * 0.4, y + r * 0.12, r * 0.1, r * 0.06, 0, 0, 7); ctx.fill();
+  ctx.lineCap = 'butt';
 }
 function drawHud() {
   ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = `bold ${28 + G.scorePop * 8}px sans-serif`;
@@ -550,7 +771,7 @@ function drawOver() {
 }
 function drawDebug(fps) {
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, view.dpr * (view.oy + 76 * view.s));
-  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(4, 4, 250, 142);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(4, 4, 250, 156);
   ctx.fillStyle = '#7dff9b'; ctx.font = '11px monospace'; ctx.textAlign = 'left';
   const st = G ? stageParams() : null;
   const objs = G ? G.balloons.length + G.particles.length + G.shards.length + G.popups.length : 0;
@@ -563,6 +784,7 @@ function drawDebug(fps) {
     `[1-4]속도 x${SPEEDS[debug.speedIdx]} [P]정지 ${debug.paused ? 'ON' : 'off'} [N]1프레임`,
     `[ ]단계 [G]금 [V]빠른 [A]가속 [S]무덤덤 [E]헬륨`,
     `[R]릴레이 [T]쌍둥이 [F]시드 고정`,
+    `[L]겉모습 미리보기 ${debug.lookIdx >= 0 ? '#' + debug.lookIdx : ''}`,
     `[D] 디버그 끄기`,
   ];
   lines.forEach((l, i) => ctx.fillText(l, 10, 20 + i * 14));
@@ -594,6 +816,9 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'Enter') { e.preventDefault(); release(); } });
 function debugSpawn(fn) { hissStop(); G.balloons = []; G.queue = []; fn(); input.needRelease = input.down; }
+const uniq = a => [...new Set(a)];
+// 겉모습 미리보기: 모양·무늬·표정을 각각 순서대로 돌림 (lookIdx가 늘 때마다 셋 다 다음 것으로)
+function lookAt(i) { const S = uniq(CONFIG.SHAPES), D = uniq(CONFIG.DECOS), F = uniq(CONFIG.FACES); return { shape: S[i % S.length], deco: D[i % D.length], face: F[i % F.length] }; }
 function handleDebugKey(k) {
   const lk = k.toLowerCase();
   if (lk === 'i') { debug.invincible = !debug.invincible; return true; }
@@ -608,6 +833,7 @@ function handleDebugKey(k) {
     if (single) { debugSpawn(() => G.balloons.push(makeBalloon(single))); return true; }
     if (lk === 'r') { debugSpawn(() => spawnPattern('relay')); return true; }
     if (lk === 't') { debugSpawn(() => spawnPattern('twin')); return true; }
+    if (lk === 'l') { debug.lookIdx++; debugSpawn(() => G.balloons.push(makeBalloon({ kind: 'normal', accel: false, stoic: false, helium: false, ...lookAt(debug.lookIdx) }))); return true; }
   }
   if (lk === 'f' && G) { fixedSeed = fixedSeed === null ? G.seed : null; return true; }
   return false;
@@ -640,7 +866,7 @@ function frame(now) {
 }
 newGame();
 requestAnimationFrame(frame);
-window.__puff = { get G() { return G; }, get screen() { return screen; }, input, debug, CONFIG, update, press, release, startOrRestart, botThink, spawnPattern: p => spawnPattern(p), stageParams: () => stageParams() };
+window.__puff = { get G() { return G; }, get screen() { return screen; }, input, debug, CONFIG, update, press, release, startOrRestart, botThink, spawnPattern: p => spawnPattern(p), stageParams: () => stageParams(), drawBalloon: b => drawBalloon(b), makeBalloon: o => makeBalloon(o), lookAt };
 </script>
 </body>
 </html>
